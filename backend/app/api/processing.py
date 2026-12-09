@@ -1,0 +1,158 @@
+import os
+import threading
+import uuid
+from typing import Dict, List
+from fastapi import APIRouter, HTTPException
+
+from app.schemas.models import ProcessRequest, ProcessingStatusResponse
+from app.services.excel_reader import read_master_excel
+from app.services.image_service import deskew_image
+from app.services.job_store import PROCESSED_DIR, JobState, store
+from app.services.matching_service import match_records_against_excel
+from app.services.pdf_service import iter_pdf_pages_as_images
+from app.services.template_service import extract_rows_from_page
+
+router = APIRouter(prefix="/api/attendance", tags=["processing"])
+
+MAX_CONCURRENT_OCR_JOBS = max(1, int(os.getenv("MAX_CONCURRENT_OCR_JOBS", "2")))
+_ocr_semaphore = threading.Semaphore(MAX_CONCURRENT_OCR_JOBS)
+
+
+def _update_job(job: JobState, stage_index: int, stage: str, progress: int, message: str):
+    job.stage_index = stage_index
+    job.stage = stage
+    job.progress_percent = progress
+    job.message = message
+
+
+def _run_processing_job(job: JobState, req: ProcessRequest):
+    job.message = "Waiting in processing queue..."
+    with _ocr_semaphore:
+        try:
+            job.status = "processing"
+            _update_job(job, 1, "Validating files", 5, "Validating uploaded PDF batch and Master Excel workbook...")
+
+            batch_files = store.batches.get(req.batch_id)
+            excel_entry = store.excels.get(req.excel_id)
+            if not batch_files or not excel_entry:
+                raise ValueError("Uploaded batch or Master Excel session not found.")
+
+            crops_dir = PROCESSED_DIR / job.job_id / "crops"
+            crops_dir.mkdir(parents=True, exist_ok=True)
+
+            total_pages = sum(f["page_count"] for f in batch_files)
+            job.total_pages = max(1, total_pages)
+            all_records = []
+            headers_collected: List[Dict] = []
+            serial = 1
+            processed_pages = 0
+
+            for f_info in batch_files:
+                pdf_path = f_info["path"]
+                fname = f_info["filename"]
+                _update_job(job, 2, "Reading attendance PDF", 12, f"Reading PDF '{fname}' ({f_info['page_count']} pages)...")
+
+                last_valid_date = ""
+                for page_num, img in iter_pdf_pages_as_images(pdf_path, dpi=250):
+                    processed_pages += 1
+                    job.current_page = processed_pages
+                    base_pct = 15 + int((processed_pages - 1) / max(1, total_pages) * 55)
+
+                    _update_job(job, 3, "Detecting attendance template", base_pct, f"Page {page_num}/{total_pages}: Deskewing & detecting table grid...")
+                    img, _skew = deskew_image(img)
+
+                    _update_job(job, 4, "Extracting printed information", base_pct + 4, f"Page {page_num}/{total_pages}: Extracting headers, names, contacts & Aadhaar...")
+                    _update_job(job, 5, "Recognizing handwritten In/Out Times", base_pct + 8, f"Page {page_num}/{total_pages}: Recognizing handwritten In/Out Times, roles & signatures...")
+
+                    hdr, recs = extract_rows_from_page(img, page_num, fname, serial, crops_dir, job.job_id)
+
+                    if hdr.get("attendance_date"):
+                        last_valid_date = hdr["attendance_date"]
+                    elif last_valid_date:
+                        hdr["attendance_date"] = last_valid_date
+                        for r in recs:
+                            if not r.attendance_date or len(r.attendance_date) < 8:
+                                r.attendance_date = last_valid_date
+
+                    headers_collected.append({"file": fname, "page": page_num, **hdr})
+                    all_records.extend(recs)
+                    job.recent_records.extend(
+                        {
+                            "serial_number": r.serial_number,
+                            "employee_name": r.employee_name,
+                            "contact_masked": r.contact_masked,
+                            "in_time": r.in_time,
+                            "out_time": r.out_time,
+                            "role": r.role,
+                            "confidence_level": r.confidence_level.value,
+                        }
+                        for r in recs
+                    )
+                    serial += len(recs)
+
+            _update_job(job, 6, "Extracting handwritten role", 72, f"Completed OCR extraction for {len(all_records)} employee rows.")
+            _update_job(job, 7, "Detecting signature presence", 76, "Verified signature ink presence across all extracted rows.")
+
+            _update_job(job, 8, "Reading Master Excel", 82, f"Loading Master Excel '{excel_entry['filename']}'...")
+            excel_data = read_master_excel(excel_entry["path"])
+            excel_entry["data"] = excel_data
+
+            selected_col = req.target_date_column
+            date_warning = None
+            iso_to_hdr = {dc["iso_date"]: dc["header"] for dc in excel_data.date_columns}
+            extracted_dates = [h.get("attendance_date") for h in headers_collected if h.get("attendance_date")]
+
+            if not selected_col and extracted_dates:
+                primary_iso = extracted_dates[0]
+                selected_col = iso_to_hdr.get(primary_iso)
+                if not selected_col:
+                    date_warning = (
+                        f"Extracted PDF date '{primary_iso}' was not found in Master Excel date columns "
+                        f"({excel_data.date_columns[0]['header']} .. {excel_data.date_columns[-1]['header']}). "
+                        "Please select an existing date column or enter a new date column header before generating Excel."
+                    )
+
+            job.selected_date_column = selected_col
+            job.date_match_warning = date_warning
+
+            _update_job(job, 9, "Matching employee records", 90, "Matching extracted records by Employee + Center + Date...")
+            matched_records = match_records_against_excel(all_records, excel_data, target_date_column=selected_col)
+
+            _update_job(job, 10, "Preparing attendance updates", 96, "Preparing verification table and confidence flags...")
+            with store.lock:
+                job.extracted_headers = headers_collected
+                job.records = matched_records
+                for r in matched_records:
+                    store.record_to_job[r.record_id] = job.job_id
+
+            _update_job(job, 11, "Ready for verification", 100, f"Extracted and matched {len(matched_records)} attendance records.")
+            job.status = "completed"
+        except Exception as exc:
+            job.status = "failed"
+            job.error = str(exc)
+            job.message = f"Processing failed: {exc}"
+
+
+@router.post("/process", response_model=ProcessingStatusResponse)
+def start_processing(req: ProcessRequest):
+    if req.batch_id not in store.batches:
+        raise HTTPException(status_code=404, detail="Uploaded PDF batch not found.")
+    if req.excel_id not in store.excels:
+        raise HTTPException(status_code=404, detail="Uploaded Master Excel not found.")
+
+    job_id = f"job_{uuid.uuid4().hex[:10]}"
+    job = JobState(job_id=job_id, batch_id=req.batch_id, excel_id=req.excel_id)
+    with store.lock:
+        store.jobs[job_id] = job
+
+    t = threading.Thread(target=_run_processing_job, args=(job, req), daemon=True)
+    t.start()
+    return job.to_status_response()
+
+
+@router.get("/process/status/{job_id}", response_model=ProcessingStatusResponse)
+def get_processing_status(job_id: str):
+    job = store.jobs.get(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Processing job not found.")
+    return job.to_status_response()

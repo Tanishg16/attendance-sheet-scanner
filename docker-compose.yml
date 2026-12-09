@@ -1,0 +1,10 @@
+services:
+  attendance-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend/storage:/app/backend/storage
+    restart: unless-stopped
