@@ -63,3 +63,30 @@ export async function generateUpdatedExcel(jobId, payload) {
   const { data } = await api.post(`/attendance/generate-excel/${jobId}`, payload);
   return data;
 }
+
+// --- Isolated Mobile Document Scanner API ---
+
+export async function createScanSession() {
+  const { data } = await api.post('/scan/session');
+  return data;
+}
+
+export async function detectDocumentCorners(file, sessionId = null) {
+  const formData = new FormData();
+  formData.append('file', file);
+  if (sessionId) formData.append('session_id', sessionId);
+  const { data } = await api.post('/scan/detect-corners', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+  });
+  return data;
+}
+
+export async function processScannedPage(payload) {
+  const { data } = await api.post('/scan/process-page', payload);
+  return data;
+}
+
+export async function generateScannedPdf(payload) {
+  const { data } = await api.post('/scan/generate-pdf', payload);
+  return data;
+}
