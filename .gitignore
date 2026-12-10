@@ -6,6 +6,8 @@ backend/storage/temporary/
 backend/storage/processed/
 backend/storage/exports/
 backend/storage/backups/
+backend/storage/workbooks/
+backend/storage/attendance.db
 frontend/node_modules/
 frontend/dist/
 .env

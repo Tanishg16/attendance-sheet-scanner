@@ -3,9 +3,18 @@ import uuid
 from pathlib import Path
 from typing import List
 from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+import openpyxl
 
 from app.schemas.models import ExcelUploadResponse, PdfFileInfo, PdfUploadResponse
-from app.services.excel_reader import read_master_excel
+from app.services.db_service import (
+    WORKBOOKS_DIR,
+    get_workbook_meta_from_db,
+    list_workbooks_from_db,
+    save_workbook_to_db,
+)
+from app.services.excel_reader import ExcelWorkbookData, read_master_excel
 from app.services.job_store import TEMP_DIR, store
 from app.services.pdf_service import get_pdf_page_count
 from app.utils.security import mask_aadhaar, mask_contact
@@ -55,34 +64,7 @@ async def upload_attendance_pdfs(files: List[UploadFile] = File(...)):
     return PdfUploadResponse(batch_id=batch_id, files=uploaded_infos)
 
 
-@router.post("/master-excel/upload", response_model=ExcelUploadResponse)
-async def upload_master_excel(file: UploadFile = File(...)):
-    filename = Path(file.filename or "master.xlsx").name
-    if not (filename.lower().endswith(".xlsx") or filename.lower().endswith(".xlsm")):
-        raise HTTPException(status_code=400, detail="Invalid file type. Only .xlsx and .xlsm files are allowed.")
-
-    excel_id = f"xls_{uuid.uuid4().hex[:10]}"
-    excel_dir = TEMP_DIR / excel_id
-    excel_dir.mkdir(parents=True, exist_ok=True)
-    dest = excel_dir / filename
-
-    with open(dest, "wb") as out:
-        shutil.copyfileobj(file.file, out)
-
-    try:
-        excel_data = read_master_excel(dest)
-    except Exception as exc:
-        shutil.rmtree(excel_dir, ignore_errors=True)
-        raise HTTPException(status_code=400, detail=f"Failed to read Excel workbook: {exc}")
-
-    with store.lock:
-        store.excels[excel_id] = {
-            "excel_id": excel_id,
-            "filename": filename,
-            "path": dest,
-            "data": excel_data,
-        }
-
+def _build_excel_response(excel_id: str, filename: str, excel_data: ExcelWorkbookData) -> ExcelUploadResponse:
     preview_rows = [
         {
             "row_number": emp["row_number"],
@@ -104,3 +86,110 @@ async def upload_master_excel(file: UploadFile = File(...)):
         preview_headers=excel_data.raw_headers,
         preview_rows=preview_rows,
     )
+
+
+@router.post("/master-excel/upload", response_model=ExcelUploadResponse)
+async def upload_master_excel(file: UploadFile = File(...)):
+    filename = Path(file.filename or "master.xlsx").name
+    if not (filename.lower().endswith(".xlsx") or filename.lower().endswith(".xlsm")):
+        raise HTTPException(status_code=400, detail="Invalid file type. Only .xlsx and .xlsm files are allowed.")
+
+    excel_id = f"xls_{uuid.uuid4().hex[:10]}"
+    excel_dir = WORKBOOKS_DIR / excel_id
+    excel_dir.mkdir(parents=True, exist_ok=True)
+    dest = excel_dir / filename
+
+    with open(dest, "wb") as out:
+        shutil.copyfileobj(file.file, out)
+
+    try:
+        excel_data = read_master_excel(dest)
+    except Exception as exc:
+        shutil.rmtree(excel_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail=f"Failed to read Excel workbook: {exc}")
+
+    save_workbook_to_db(excel_id, filename, dest, excel_data)
+
+    with store.lock:
+        store.excels[excel_id] = {
+            "excel_id": excel_id,
+            "filename": filename,
+            "path": dest,
+            "data": excel_data,
+        }
+
+    return _build_excel_response(excel_id, filename, excel_data)
+
+
+@router.get("/master-excel/list")
+def list_saved_master_excels():
+    return {"workbooks": list_workbooks_from_db()}
+
+
+@router.get("/master-excel/{excel_id}", response_model=ExcelUploadResponse)
+def select_saved_master_excel(excel_id: str):
+    meta = get_workbook_meta_from_db(excel_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Saved Master Excel not found in database.")
+    path = Path(meta["stored_path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Stored Excel file missing on disk.")
+
+    excel_data = read_master_excel(path)
+    with store.lock:
+        store.excels[excel_id] = {
+            "excel_id": excel_id,
+            "filename": meta["filename"],
+            "path": path,
+            "data": excel_data,
+        }
+
+    return _build_excel_response(excel_id, meta["filename"], excel_data)
+
+
+class CellUpdateRequest(BaseModel):
+    row_number: int
+    col_index: int  # 0-based index in preview_headers
+    value: str
+
+
+@router.get("/master-excel/{excel_id}/download")
+def download_master_excel(excel_id: str):
+    meta = get_workbook_meta_from_db(excel_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Master Excel not found.")
+    path = Path(meta["stored_path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Excel file missing on disk.")
+    return FileResponse(
+        path=path,
+        filename=meta["filename"],
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+@router.patch("/master-excel/{excel_id}/cell", response_model=ExcelUploadResponse)
+def update_master_excel_cell(excel_id: str, req: CellUpdateRequest):
+    meta = get_workbook_meta_from_db(excel_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Master Excel not found.")
+    path = Path(meta["stored_path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Excel file missing on disk.")
+
+    wb = openpyxl.load_workbook(path)
+    ws = wb[meta["primary_sheet"]]
+    ws.cell(req.row_number, req.col_index + 1, value=req.value if req.value != "" else None)
+    wb.save(path)
+    wb.close()
+
+    excel_data = read_master_excel(path)
+    save_workbook_to_db(excel_id, meta["filename"], path, excel_data)
+    with store.lock:
+        store.excels[excel_id] = {
+            "excel_id": excel_id,
+            "filename": meta["filename"],
+            "path": path,
+            "data": excel_data,
+        }
+    return _build_excel_response(excel_id, meta["filename"], excel_data)

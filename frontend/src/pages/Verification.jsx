@@ -45,6 +45,7 @@ export default function Verification({
   targetDateColProp = '',
   markValueProp = 'P',
   onResultsLoaded,
+  onExcelUpdated,
 }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -62,6 +63,7 @@ export default function Verification({
   const [approving, setApproving] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [exportResult, setExportResult] = useState(null);
+  const [statusNotice, setStatusNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
   const loadResults = useCallback(async () => {
@@ -105,9 +107,23 @@ export default function Verification({
 
   const handleFieldSave = async (recordId, patch) => {
     setErrorMsg('');
+    setStatusNotice('');
     try {
       await updateRecord(recordId, patch);
       await loadResults();
+      if (patch.verification_status === 'approved') {
+        const finalCol = customDateCol.trim() || targetDateCol;
+        if (finalCol) {
+          const genRes = await generateUpdatedExcel(jobId, {
+            target_date_column: finalCol,
+            attendance_mark_value: markValueProp || 'P',
+            overwrite_existing: overwriteExisting,
+          });
+          setExportResult(genRes);
+          onExcelUpdated?.(genRes);
+          setStatusNotice(`Record approved & Master Excel updated (${genRes.written_count} marked).`);
+        }
+      }
     } catch (err) {
       setErrorMsg(err.response?.data?.detail || 'Failed to update record.');
     }
@@ -116,9 +132,33 @@ export default function Verification({
   const handleApproveAllEligible = async () => {
     setApproving(true);
     setErrorMsg('');
+    setStatusNotice('');
     try {
-      await approveRecords(jobId, null);
+      const appRes = await approveRecords(jobId, null);
       await loadResults();
+      if (appRes.approved_count > 0) {
+        const finalCol = customDateCol.trim() || targetDateCol;
+        if (finalCol) {
+          const genRes = await generateUpdatedExcel(jobId, {
+            target_date_column: finalCol,
+            attendance_mark_value: markValueProp || 'P',
+            overwrite_existing: overwriteExisting,
+          });
+          setExportResult(genRes);
+          onExcelUpdated?.(genRes);
+          setStatusNotice(
+            `Approved ${appRes.approved_count} record(s) & updated Master Excel (${genRes.written_count} written).`,
+          );
+        } else {
+          setStatusNotice(`Approved ${appRes.approved_count} record(s). Select a date column to update Excel.`);
+        }
+      } else {
+        setStatusNotice(
+          `0 eligible records to approve (${appRes.skipped_count} skipped: ${
+            appRes.skipped_reasons?.slice(0, 2).join('; ') || 'check unmatched/missing times'
+          }).`,
+        );
+      }
     } catch (err) {
       setErrorMsg(err.response?.data?.detail || 'Approval failed.');
     } finally {
@@ -134,6 +174,7 @@ export default function Verification({
     }
     setGenerating(true);
     setErrorMsg('');
+    setStatusNotice('');
     try {
       const res = await generateUpdatedExcel(jobId, {
         target_date_column: finalCol,
@@ -141,6 +182,7 @@ export default function Verification({
         overwrite_existing: overwriteExisting,
       });
       setExportResult(res);
+      onExcelUpdated?.(res);
       await loadResults();
     } catch (err) {
       setErrorMsg(err.response?.data?.detail || 'Failed to generate updated Excel.');
@@ -274,6 +316,12 @@ export default function Verification({
 
         {errorMsg && (
           <div className="mt-3 rounded-lg bg-rose-500/15 p-2.5 text-xs text-rose-300">{errorMsg}</div>
+        )}
+
+        {statusNotice && !exportResult && (
+          <div className="mt-3 rounded-lg border border-cyan-500/40 bg-cyan-500/15 p-2.5 text-xs text-cyan-200">
+            {statusNotice}
+          </div>
         )}
 
         {exportResult && (

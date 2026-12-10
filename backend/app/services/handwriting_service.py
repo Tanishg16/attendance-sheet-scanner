@@ -3,6 +3,7 @@ from typing import Tuple
 import cv2
 import numpy as np
 
+from app.services.oxr_service import is_oxr_enabled, parse_cell_with_oxr
 from app.services.paddle_ocr_service import get_ocr_engine
 
 
@@ -118,6 +119,13 @@ def recognize_handwritten_time(crop: np.ndarray, default_period: str = "") -> Tu
         conf = min([float(r[1]) for r in res])
 
     norm_time, is_ambig, note = normalize_time_string(raw, default_period=default_period)
+    if is_ambig and is_oxr_enabled():
+        oxr_raw = parse_cell_with_oxr(prep)
+        if oxr_raw:
+            oxr_norm, oxr_ambig, oxr_note = normalize_time_string(oxr_raw, default_period=default_period)
+            if not oxr_ambig:
+                return oxr_norm, 0.88, False, "Verified via self-hosted OXR"
+            norm_time, is_ambig, note = oxr_norm, oxr_ambig, oxr_note
     if is_ambig:
         conf = min(conf, 0.72)
     return norm_time, round(conf, 3), is_ambig, note

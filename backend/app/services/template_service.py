@@ -28,19 +28,19 @@ def detect_table_grid(img: np.ndarray) -> Tuple[List[int], List[int]]:
     in_line = False
     start = 0
     for y, val in enumerate(h_proj):
-        if val > w * 0.38 and not in_line:
+        if val > w * 0.30 and not in_line:
             in_line = True
             start = y
-        elif val <= w * 0.38 and in_line:
+        elif val <= w * 0.30 and in_line:
             in_line = False
             cy = (start + y) // 2
             if not h_ys or cy - h_ys[-1] > 20:
                 h_ys.append(cy)
-    h_ys = [y for y in h_ys if 100 < y < h - 30]
+    h_ys = [y for y in h_ys if 80 < y < h - 30]
 
     v_xs: List[int] = []
     if len(h_ys) >= 6:
-        y_top, y_bot = h_ys[4], h_ys[-1]
+        y_top, y_bot = h_ys[min(4, len(h_ys) - 2)], h_ys[-1]
         table_bw = cv2.dilate(bw[y_top:y_bot, :], cv2.getStructuringElement(cv2.MORPH_RECT, (3, 7)))
         v_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (1, max(20, (y_bot - y_top) // 12)))
         v_lines_img = cv2.morphologyEx(table_bw, cv2.MORPH_OPEN, v_kernel)
@@ -48,15 +48,20 @@ def detect_table_grid(img: np.ndarray) -> Tuple[List[int], List[int]]:
         in_col = False
         cstart = 0
         for x, val in enumerate(v_proj):
-            if val > (y_bot - y_top) * 0.35 and not in_col:
+            if val > (y_bot - y_top) * 0.25 and not in_col:
                 in_col = True
                 cstart = x
-            elif val <= (y_bot - y_top) * 0.35 and in_col:
+            elif val <= (y_bot - y_top) * 0.25 and in_col:
                 in_col = False
                 cx = (cstart + x) // 2
                 if not v_xs or cx - v_xs[-1] > 25:
                     v_xs.append(cx)
-        v_xs = [x for x in v_xs if 50 < x < w - 50]
+        v_xs = [x for x in v_xs if 40 < x < w - 40]
+
+    # Proportional fallback for standard Eduquity template if a vertical divider is faint
+    if len(v_xs) != 8 and w > 0:
+        default_ratios = [0.086, 0.282, 0.405, 0.550, 0.630, 0.710, 0.780, 0.958]
+        v_xs = [int(r * w) for r in default_ratios]
 
     return h_ys, v_xs
 

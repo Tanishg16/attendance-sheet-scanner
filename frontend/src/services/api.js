@@ -25,6 +25,21 @@ export async function uploadMasterExcel(file) {
   return data;
 }
 
+export async function listSavedMasterExcels() {
+  const { data } = await api.get('/master-excel/list');
+  return data;
+}
+
+export async function selectSavedMasterExcel(excelId) {
+  const { data } = await api.get(`/master-excel/${excelId}`);
+  return data;
+}
+
+export async function updateMasterExcelCell(excelId, payload) {
+  const { data } = await api.patch(`/master-excel/${excelId}/cell`, payload);
+  return data;
+}
+
 export async function startProcessing(payload) {
   const { data } = await api.post('/attendance/process', payload);
   return data;

@@ -67,6 +67,8 @@ def match_records_against_excel(
         pdf_aadhaar = normalize_digits(rec.aadhaar_number)
         pdf_name = normalize_name(rec.employee_name)
         pdf_center = normalize_center(rec.center_name)
+        pdf_state = normalize_name(rec.state).replace(" ", "")
+        pdf_city = normalize_name(rec.city).replace(" ", "")
 
         # Check duplicate in PDF batch
         pdf_key = pdf_contact if len(pdf_contact) >= 10 else (pdf_aadhaar if len(pdf_aadhaar) >= 12 else pdf_name)
@@ -77,9 +79,20 @@ def match_records_against_excel(
         elif pdf_key:
             seen_pdf_keys[pdf_key] = rec.record_id
 
-        # Score all Excel employees
+        # Step 1: Filter by State + City + Center first (if matching center rows exist in Excel)
+        center_pool = [
+            emp for emp in employees
+            if _center_matches(pdf_center, emp["center_name"])
+            and (not pdf_state or not emp["state"] or pdf_state in normalize_name(emp["state"]).replace(" ", "") or normalize_name(emp["state"]).replace(" ", "") in pdf_state)
+            and (not pdf_city or not emp["city"] or pdf_city in normalize_name(emp["city"]).replace(" ", "") or normalize_name(emp["city"]).replace(" ", "") in pdf_city)
+        ]
+        if not center_pool and pdf_center:
+            center_pool = [emp for emp in employees if _center_matches(pdf_center, emp["center_name"])]
+        search_pool = center_pool if center_pool else employees
+
+        # Step 2: Score employees within the filtered pool
         scored: List[Tuple[float, Dict[str, Any], str, bool]] = []
-        for emp in employees:
+        for emp in search_pool:
             same_center = _center_matches(pdf_center, emp["center_name"])
             contact_match = len(pdf_contact) >= 10 and pdf_contact == emp["contact_digits"]
             aadhaar_match = len(pdf_aadhaar) >= 12 and pdf_aadhaar == emp["aadhaar_digits"]

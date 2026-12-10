@@ -1,22 +1,39 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, FileSpreadsheet, Play, RefreshCw, AlertCircle } from 'lucide-react';
+import { CheckCircle2, Database, Download, FileSpreadsheet, FolderOpen, Play, RefreshCw, AlertCircle, Upload } from 'lucide-react';
 import {
   getProcessingStatus,
+  listSavedMasterExcels,
+  selectSavedMasterExcel,
   startProcessing,
   uploadAttendancePdfs,
   uploadMasterExcel,
+  updateMasterExcelCell,
 } from '../services/api';
 import ScannedPdfViewer from '../components/ScannedPdfViewer';
 import Verification from './Verification';
 
 export default function ScannerWorkspace({ dark = true }) {
   // Excel state (Left panel)
+  const [savedExcels, setSavedExcels] = useState([]);
   const [excelData, setExcelData] = useState(null);
   const [excelLoading, setExcelLoading] = useState(false);
   const [excelError, setExcelError] = useState('');
   const [updatedOnly, setUpdatedOnly] = useState(false);
   const [markValue, setMarkValue] = useState('P');
   const [targetDateCol, setTargetDateCol] = useState('');
+
+  const refreshSavedExcels = async () => {
+    try {
+      const res = await listSavedMasterExcels();
+      setSavedExcels(res.workbooks || []);
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    refreshSavedExcels();
+  }, []);
 
   // PDF state (Right panel)
   const [pdfFiles, setPdfFiles] = useState([]);
@@ -28,6 +45,7 @@ export default function ScannerWorkspace({ dark = true }) {
   const [jobId, setJobId] = useState(null);
   const [jobStatus, setJobStatus] = useState(null);
   const [jobResults, setJobResults] = useState(null);
+  const [latestExport, setLatestExport] = useState(null);
 
   const handleExcelSelect = async (e) => {
     const file = e.target.files?.[0];
@@ -37,6 +55,7 @@ export default function ScannerWorkspace({ dark = true }) {
     try {
       const res = await uploadMasterExcel(file);
       setExcelData(res);
+      await refreshSavedExcels();
     } catch (err) {
       setExcelError(err.response?.data?.detail || 'Failed to read Master Excel.');
     } finally {
@@ -44,9 +63,27 @@ export default function ScannerWorkspace({ dark = true }) {
     }
   };
 
+  const handleSavedExcelPick = async (excelId) => {
+    if (!excelId) return;
+    setExcelError('');
+    setExcelLoading(true);
+    try {
+      const res = await selectSavedMasterExcel(excelId);
+      setExcelData(res);
+    } catch (err) {
+      setExcelError(err.response?.data?.detail || 'Failed to load saved Excel from DB.');
+    } finally {
+      setExcelLoading(false);
+    }
+  };
+
   const handlePdfSelect = async (e) => {
-    const files = Array.from(e.target.files || []);
-    if (!files.length) return;
+    const allFiles = Array.from(e.target.files || []);
+    const files = allFiles.filter((f) => f.name.toLowerCase().endsWith('.pdf'));
+    if (!files.length) {
+      if (allFiles.length) setPdfError('No .pdf files found in the selected folder.');
+      return;
+    }
     setPdfError('');
     setPdfLoading(true);
     setPdfFiles(files);
@@ -158,6 +195,26 @@ export default function ScannerWorkspace({ dark = true }) {
               )}
             </div>
 
+            {savedExcels.length > 0 && (
+              <div className="mb-3 flex items-center gap-2">
+                <Database className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                <select
+                  value={excelData?.excel_id || ''}
+                  onChange={(e) => handleSavedExcelPick(e.target.value)}
+                  className={`w-full rounded-lg border px-2.5 py-1.5 text-xs ${
+                    dark ? 'border-slate-700 bg-slate-900 text-slate-200' : 'border-slate-300 bg-white'
+                  }`}
+                >
+                  <option value="">-- Select Saved Master Excel from DB ({savedExcels.length}) --</option>
+                  {savedExcels.map((w) => (
+                    <option key={w.excel_id} value={w.excel_id}>
+                      {w.filename} ({w.employee_count} staff, {w.date_count} dates)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             {!excelData ? (
               <label
                 className={`flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed px-4 py-10 text-center transition ${dropCls}`}
@@ -181,7 +238,7 @@ export default function ScannerWorkspace({ dark = true }) {
                       {excelData.filename} ({excelData.primary_sheet})
                     </span>
                   </div>
-                  <div className="flex items-center gap-3">
+                  <div className="flex items-center gap-2">
                     <label className={`flex items-center gap-1.5 ${subText}`}>
                       <input
                         type="checkbox"
@@ -190,6 +247,14 @@ export default function ScannerWorkspace({ dark = true }) {
                       />
                       Updated Only
                     </label>
+                    <a
+                      href={latestExport?.download_url || `/api/master-excel/${excelData.excel_id}/download`}
+                      download={latestExport?.filename || excelData.filename}
+                      className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
+                    >
+                      <Download className="h-3 w-3" />
+                      Download Excel
+                    </a>
                     <label
                       className={`cursor-pointer rounded border px-2 py-1 text-[11px] font-medium ${
                         dark ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700' : 'border-slate-300 bg-slate-100'
@@ -232,7 +297,24 @@ export default function ScannerWorkspace({ dark = true }) {
                               return (
                                 <td
                                   key={cIdx}
-                                  className={`px-2.5 py-1.5 whitespace-nowrap ${
+                                  contentEditable
+                                  suppressContentEditableWarning
+                                  onBlur={async (e) => {
+                                    const nextVal = e.currentTarget.textContent.trim();
+                                    if (nextVal !== String(val || '').trim() && excelData?.excel_id) {
+                                      try {
+                                        const updated = await updateMasterExcelCell(excelData.excel_id, {
+                                          row_number: r.row_number,
+                                          col_index: cIdx,
+                                          value: nextVal,
+                                        });
+                                        setExcelData(updated);
+                                      } catch {
+                                        // ignore
+                                      }
+                                    }
+                                  }}
+                                  className={`px-2.5 py-1.5 whitespace-nowrap outline-none focus:ring-1 focus:ring-cyan-400 ${
                                     isPresent
                                       ? 'bg-emerald-500/20 text-center font-semibold text-emerald-300'
                                       : ''
@@ -305,17 +387,40 @@ export default function ScannerWorkspace({ dark = true }) {
             </div>
 
             {!pdfUploadData ? (
-              <label
-                className={`flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed px-4 py-10 text-center transition ${dropCls}`}
-              >
-                <span className="text-sm font-medium">
-                  {pdfLoading ? 'Uploading & inspecting PDF...' : 'Drag & drop your filled Attendance PDF'}
-                </span>
-                <span className={`mt-1 text-xs ${subText}`}>
-                  Supports multi-page scanned PDFs and digital PDFs with handwritten In/Out &amp; signatures
-                </span>
-                <input type="file" accept=".pdf,application/pdf" multiple onChange={handlePdfSelect} className="hidden" />
-              </label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label
+                  className={`flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed px-4 py-8 text-center transition ${dropCls}`}
+                >
+                  <Upload className="mb-2 h-6 w-6 text-cyan-400" />
+                  <span className="text-xs font-semibold">
+                    {pdfLoading ? 'Uploading PDF(s)...' : 'Upload PDF File(s)'}
+                  </span>
+                  <span className={`mt-1 text-[11px] ${subText}`}>
+                    Single or multiple center PDFs
+                  </span>
+                  <input type="file" accept=".pdf,application/pdf" multiple onChange={handlePdfSelect} className="hidden" />
+                </label>
+
+                <label
+                  className={`flex cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed px-4 py-8 text-center transition ${dropCls}`}
+                >
+                  <FolderOpen className="mb-2 h-6 w-6 text-emerald-400" />
+                  <span className="text-xs font-semibold">
+                    {pdfLoading ? 'Scanning Folder...' : 'Upload Folder (Multi-Center)'}
+                  </span>
+                  <span className={`mt-1 text-[11px] ${subText}`}>
+                    Select a folder with multiple center PDFs
+                  </span>
+                  <input
+                    type="file"
+                    webkitdirectory=""
+                    directory=""
+                    multiple
+                    onChange={handlePdfSelect}
+                    className="hidden"
+                  />
+                </label>
+              </div>
             ) : !jobId ? (
               <div className="space-y-4">
                 <div className={`rounded-lg border p-3 text-xs ${dark ? 'border-slate-700 bg-slate-900/80' : 'border-slate-200 bg-slate-50'}`}>
@@ -397,6 +502,17 @@ export default function ScannerWorkspace({ dark = true }) {
           targetDateColProp={targetDateCol}
           markValueProp={markValue}
           onResultsLoaded={setJobResults}
+          onExcelUpdated={async (exportRes) => {
+            setLatestExport(exportRes);
+            if (excelData?.excel_id) {
+              try {
+                const refreshed = await selectSavedMasterExcel(excelData.excel_id);
+                setExcelData(refreshed);
+              } catch {
+                // ignore
+              }
+            }
+          }}
         />
       )}
     </div>
