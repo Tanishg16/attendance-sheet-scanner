@@ -18,6 +18,14 @@ MAX_CONCURRENT_OCR_JOBS = max(1, int(os.getenv("MAX_CONCURRENT_OCR_JOBS", "2")))
 _ocr_semaphore = threading.Semaphore(MAX_CONCURRENT_OCR_JOBS)
 
 
+def _format_date_column_header(iso_date: str) -> str:
+    """Format YYYY-MM-DD into DD-MM-YYYY for newly created Excel date columns."""
+    parts = (iso_date or "").strip().split("-")
+    if len(parts) == 3 and len(parts[0]) == 4:
+        return f"{parts[2]}-{parts[1]}-{parts[0]}"
+    return iso_date
+
+
 def _update_job(job: JobState, stage_index: int, stage: str, progress: int, message: str):
     job.stage_index = stage_index
     job.stage = stage
@@ -106,11 +114,23 @@ def _run_processing_job(job: JobState, req: ProcessRequest):
                 primary_iso = extracted_dates[0]
                 selected_col = iso_to_hdr.get(primary_iso)
                 if not selected_col:
-                    date_warning = (
-                        f"Extracted PDF date '{primary_iso}' was not found in Master Excel date columns "
-                        f"({excel_data.date_columns[0]['header']} .. {excel_data.date_columns[-1]['header']}). "
-                        "Please select an existing date column or enter a new date column header before generating Excel."
-                    )
+                    selected_col = _format_date_column_header(primary_iso)
+                    if excel_data.date_columns:
+                        date_warning = (
+                            f"Extracted PDF date '{primary_iso}' was not found in Master Excel date columns "
+                            f"({excel_data.date_columns[0]['header']} .. {excel_data.date_columns[-1]['header']}). "
+                            f"New date column '{selected_col}' will be created automatically when generating Excel."
+                        )
+                    else:
+                        date_warning = (
+                            f"Master Excel has no date columns. New date column '{selected_col}' "
+                            "will be created automatically when generating Excel."
+                        )
+            elif not selected_col and not excel_data.date_columns:
+                date_warning = (
+                    "Master Excel has no date columns and no date was detected from the PDF. "
+                    "Please enter a New Date Column Header before generating Excel."
+                )
 
             job.selected_date_column = selected_col
             job.date_match_warning = date_warning

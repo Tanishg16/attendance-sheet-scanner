@@ -265,6 +265,9 @@ export default function Verification({
                 }}
                 className={`mt-1 rounded-lg border px-3 py-1.5 text-xs ${inputCls}`}
               >
+                {targetDateCol && !data.excel_date_columns.includes(targetDateCol) && (
+                  <option value={targetDateCol}>{targetDateCol} (New)</option>
+                )}
                 {data.excel_date_columns.map((col) => (
                   <option key={col} value={col}>
                     {col}
