@@ -79,6 +79,16 @@ export async function generateUpdatedExcel(jobId, payload) {
   return data;
 }
 
+export async function getOcrJson(jobId) {
+  const { data } = await api.get(`/attendance/ocr-json/${jobId}`);
+  return data;
+}
+
+export async function commitOcrJsonToExcel(jobId, payload) {
+  const { data } = await api.post(`/attendance/commit-json/${jobId}`, payload);
+  return data;
+}
+
 // --- Isolated Mobile Document Scanner API ---
 
 export async function createScanSession() {

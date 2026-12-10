@@ -3,17 +3,21 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Code2,
   Download,
   Eye,
   FileSpreadsheet,
+  Save,
   Search,
   X,
 } from 'lucide-react';
 import {
   approveRecords,
+  commitOcrJsonToExcel,
   generateUpdatedExcel,
   getExcelEmployees,
   getJobResults,
+  getOcrJson,
   updateRecord,
 } from '../services/api';
 
@@ -62,6 +66,9 @@ export default function Verification({
 
   const [approving, setApproving] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [committingJson, setCommittingJson] = useState(false);
+  const [showOcrJson, setShowOcrJson] = useState(false);
+  const [ocrJson, setOcrJson] = useState(null);
   const [exportResult, setExportResult] = useState(null);
   const [statusNotice, setStatusNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -191,6 +198,50 @@ export default function Verification({
     }
   };
 
+  const handleToggleOcrJson = async () => {
+    if (showOcrJson) {
+      setShowOcrJson(false);
+      return;
+    }
+    try {
+      const res = await getOcrJson(jobId);
+      setOcrJson(res);
+      setShowOcrJson(true);
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || 'Failed to load OCR JSON.');
+    }
+  };
+
+  const handlePermanentUpdate = async () => {
+    const finalCol = customDateCol.trim() || targetDateCol;
+    if (!finalCol) {
+      setErrorMsg('Please select or enter a target date column before updating Master Excel.');
+      return;
+    }
+    setCommittingJson(true);
+    setErrorMsg('');
+    setStatusNotice('');
+    try {
+      const res = await commitOcrJsonToExcel(jobId, {
+        target_date_column: finalCol,
+        attendance_mark_value: markValueProp || 'P',
+        overwrite_existing: overwriteExisting,
+        require_ink_valid: true,
+      });
+      setExportResult(res);
+      if (res.ocr_json) setOcrJson(res.ocr_json);
+      setStatusNotice(
+        `Permanently updated ${res.written_count} ink-valid record(s) in Master Excel (${finalCol}).`,
+      );
+      await onExcelUpdated?.(res);
+      await loadResults();
+    } catch (err) {
+      setErrorMsg(err.response?.data?.detail || 'Failed to permanently update Master Excel.');
+    } finally {
+      setCommittingJson(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className={`py-10 text-center text-sm ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
@@ -298,6 +349,27 @@ export default function Verification({
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
+              onClick={handleToggleOcrJson}
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+                dark
+                  ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Code2 className="h-4 w-4 text-cyan-400" />
+              {showOcrJson ? 'Hide OCR JSON' : 'View OCR JSON'}
+            </button>
+            <button
+              type="button"
+              onClick={handlePermanentUpdate}
+              disabled={committingJson}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-cyan-500 disabled:opacity-50"
+            >
+              <Save className="h-4 w-4" />
+              {committingJson ? 'Updating...' : 'Update Permanently'}
+            </button>
+            <button
+              type="button"
               onClick={handleApproveAllEligible}
               disabled={approving}
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-400 hover:bg-emerald-500/25 disabled:opacity-50"
@@ -341,6 +413,19 @@ export default function Verification({
               <Download className="h-4 w-4" />
               Download {exportResult.filename}
             </a>
+          </div>
+        )}
+
+        {showOcrJson && ocrJson && (
+          <div className={`mt-3 rounded-lg border p-3 text-xs ${dark ? 'border-slate-700 bg-slate-950/90 text-slate-200' : 'border-slate-300 bg-slate-50 text-slate-800'}`}>
+            <div className="mb-2 flex items-center justify-between font-semibold">
+              <span>
+                Structured OCR JSON ({ocrJson.summary?.ink_valid_records || 0}/{ocrJson.summary?.total_records || 0} ink-valid)
+              </span>
+            </div>
+            <pre className="max-h-64 overflow-auto text-[11px] leading-relaxed">
+              {JSON.stringify(ocrJson, null, 2)}
+            </pre>
           </div>
         )}
       </div>

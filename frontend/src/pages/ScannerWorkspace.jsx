@@ -593,6 +593,7 @@ export default function ScannerWorkspace({ dark = true }) {
               try {
                 const refreshed = await selectSavedMasterExcel(excelData.excel_id);
                 setExcelData(refreshed);
+                await refreshSavedExcels();
               } catch {
                 // ignore
               }
