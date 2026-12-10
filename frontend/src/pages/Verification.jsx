@@ -492,6 +492,8 @@ export default function Verification({
                 className={`transition ${
                   rec.matching_status === 'matched' || rec.verification_status === 'approved'
                     ? 'glitter-row'
+                    : rec.matching_status === 'unmatched'
+                    ? 'glitter-row-red'
                     : ''
                 }`}
               >

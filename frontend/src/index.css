@@ -53,3 +53,29 @@
   background-size: 220% 100%;
   animation: glitterShimmer 3s linear infinite;
 }
+
+.glitter-overlay-row-red {
+  background-image: linear-gradient(
+    110deg,
+    rgba(244, 63, 94, 0.26) 15%,
+    rgba(239, 68, 68, 0.34) 38%,
+    rgba(255, 255, 255, 0.45) 50%,
+    rgba(244, 63, 94, 0.28) 65%,
+    rgba(225, 29, 72, 0.22) 85%
+  );
+  background-size: 220% 100%;
+  animation: glitterShimmer 2.6s linear infinite;
+}
+
+.glitter-row-red {
+  background-image: linear-gradient(
+    110deg,
+    rgba(255, 255, 255, 0) 20%,
+    rgba(244, 63, 94, 0.16) 40%,
+    rgba(239, 68, 68, 0.20) 50%,
+    rgba(255, 255, 255, 0.18) 56%,
+    rgba(255, 255, 255, 0) 75%
+  );
+  background-size: 220% 100%;
+  animation: glitterShimmer 3s linear infinite;
+}
