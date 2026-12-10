@@ -50,8 +50,8 @@ def match_records_against_excel(
     # Resolve target date column from PDF date if not explicitly specified
     date_col_by_iso = {dc["iso_date"]: dc["header"] for dc in excel_data.date_columns}
 
-    seen_excel_rows: Dict[int, str] = {}  # row_number -> first record_id
-    seen_pdf_keys: Dict[str, str] = {}    # contact|aadhaar -> first record_id
+    seen_excel_rows: Dict[Tuple[int, str], str] = {}  # (row_number, date_key) -> first record_id
+    seen_pdf_keys: Dict[Tuple[str, str], str] = {}    # (contact|aadhaar|name, date_key) -> first record_id
 
     for rec in records:
         rec.notes = [n for n in rec.notes if not n.startswith("Match:")]
@@ -62,6 +62,7 @@ def match_records_against_excel(
         if not col_header and rec.attendance_date:
             col_header = date_col_by_iso.get(rec.attendance_date)
         rec.target_date_column = col_header
+        date_key = (col_header or rec.attendance_date or "__no_date__").strip()
 
         pdf_contact = normalize_digits(rec.contact_number)
         pdf_aadhaar = normalize_digits(rec.aadhaar_number)
@@ -70,14 +71,14 @@ def match_records_against_excel(
         pdf_state = normalize_name(rec.state).replace(" ", "")
         pdf_city = normalize_name(rec.city).replace(" ", "")
 
-        # Check duplicate in PDF batch
+        # Check duplicate in PDF batch (only within the same attendance date)
         pdf_key = pdf_contact if len(pdf_contact) >= 10 else (pdf_aadhaar if len(pdf_aadhaar) >= 12 else pdf_name)
         is_dup_pdf = False
-        if pdf_key and pdf_key in seen_pdf_keys:
+        if pdf_key and (pdf_key, date_key) in seen_pdf_keys:
             is_dup_pdf = True
-            rec.notes.append(f"Duplicate entry in PDF batch (same as {seen_pdf_keys[pdf_key]})")
+            rec.notes.append(f"Duplicate entry in PDF batch for {date_key} (same as {seen_pdf_keys[(pdf_key, date_key)]})")
         elif pdf_key:
-            seen_pdf_keys[pdf_key] = rec.record_id
+            seen_pdf_keys[(pdf_key, date_key)] = rec.record_id
 
         # Step 1: Filter by State + City + Center first (if matching center rows exist in Excel)
         center_pool = [
@@ -193,12 +194,13 @@ def match_records_against_excel(
         else:
             rec.existing_excel_value = None
 
-        # Check if same Excel row was matched by another record in this batch
-        if best_emp["row_number"] in seen_excel_rows and rec.matching_status == MatchingStatus.MATCHED:
+        # Check if same Excel row was matched by another record on the same date
+        excel_date_key = (best_emp["row_number"], date_key)
+        if excel_date_key in seen_excel_rows and rec.matching_status == MatchingStatus.MATCHED:
             rec.matching_status = MatchingStatus.DUPLICATE_PDF
-            rec.notes.append(f"Excel row {best_emp['row_number']} already matched to {seen_excel_rows[best_emp['row_number']]}")
+            rec.notes.append(f"Excel row {best_emp['row_number']} already matched on {date_key} to {seen_excel_rows[excel_date_key]}")
         elif rec.matching_status == MatchingStatus.MATCHED:
-            seen_excel_rows[best_emp["row_number"]] = rec.record_id
+            seen_excel_rows[excel_date_key] = rec.record_id
 
         # Verification status rules (never auto-approve!)
         if (

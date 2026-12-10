@@ -111,19 +111,32 @@ def _run_processing_job(job: JobState, req: ProcessRequest):
             extracted_dates = [h.get("attendance_date") for h in headers_collected if h.get("attendance_date")]
 
             if not selected_col and extracted_dates:
+                # Assign per-record target_date_column so multi-date PDFs mark each date's own column
+                missing_cols = []
+                for r in all_records:
+                    if r.attendance_date:
+                        mapped = iso_to_hdr.get(r.attendance_date)
+                        if mapped:
+                            r.target_date_column = mapped
+                        else:
+                            formatted = _format_date_column_header(r.attendance_date)
+                            r.target_date_column = formatted
+                            if formatted not in missing_cols:
+                                missing_cols.append(formatted)
+
                 primary_iso = extracted_dates[0]
-                selected_col = iso_to_hdr.get(primary_iso)
-                if not selected_col:
-                    selected_col = _format_date_column_header(primary_iso)
+                selected_col = iso_to_hdr.get(primary_iso) or _format_date_column_header(primary_iso)
+                if missing_cols:
+                    joined = ", ".join(missing_cols)
                     if excel_data.date_columns:
                         date_warning = (
-                            f"Extracted PDF date '{primary_iso}' was not found in Master Excel date columns "
+                            f"Date column(s) [{joined}] were not found in Master Excel "
                             f"({excel_data.date_columns[0]['header']} .. {excel_data.date_columns[-1]['header']}). "
-                            f"New date column '{selected_col}' will be created automatically when generating Excel."
+                            "They will be created automatically when generating Excel."
                         )
                     else:
                         date_warning = (
-                            f"Master Excel has no date columns. New date column '{selected_col}' "
+                            f"Master Excel has no date columns. New date column(s) [{joined}] "
                             "will be created automatically when generating Excel."
                         )
             elif not selected_col and not excel_data.date_columns:
@@ -136,7 +149,13 @@ def _run_processing_job(job: JobState, req: ProcessRequest):
             job.date_match_warning = date_warning
 
             _update_job(job, 9, "Matching employee records", 90, "Matching extracted records by Employee + Center + Date...")
-            matched_records = match_records_against_excel(all_records, excel_data, target_date_column=selected_col)
+            # Only force a single target_date_column when the user explicitly picked one;
+            # otherwise preserve each record's own date column for multi-date PDFs.
+            matched_records = match_records_against_excel(
+                all_records,
+                excel_data,
+                target_date_column=req.target_date_column,
+            )
 
             _update_job(job, 10, "Preparing attendance updates", 96, "Preparing verification table and confidence flags...")
             with store.lock:
