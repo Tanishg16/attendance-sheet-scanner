@@ -38,6 +38,7 @@ export default function ScannerWorkspace({ dark = true }) {
   // PDF state (Right panel)
   const [pdfFiles, setPdfFiles] = useState([]);
   const [pdfUploadData, setPdfUploadData] = useState(null);
+  const [activePdfIndex, setActivePdfIndex] = useState(0);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState('');
 
@@ -79,7 +80,15 @@ export default function ScannerWorkspace({ dark = true }) {
 
   const handlePdfSelect = async (e) => {
     const allFiles = Array.from(e.target.files || []);
-    const files = allFiles.filter((f) => f.name.toLowerCase().endsWith('.pdf'));
+    e.target.value = '';
+    const files = allFiles
+      .filter((f) => f.name.toLowerCase().endsWith('.pdf'))
+      .sort((a, b) =>
+        (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name, undefined, {
+          numeric: true,
+          sensitivity: 'base',
+        }),
+      );
     if (!files.length) {
       if (allFiles.length) setPdfError('No .pdf files found in the selected folder.');
       return;
@@ -87,6 +96,7 @@ export default function ScannerWorkspace({ dark = true }) {
     setPdfError('');
     setPdfLoading(true);
     setPdfFiles(files);
+    setActivePdfIndex(0);
     setJobId(null);
     setJobStatus(null);
     setJobResults(null);
@@ -146,6 +156,23 @@ export default function ScannerWorkspace({ dark = true }) {
 
   const isScanning = Boolean(jobStatus && jobStatus.status !== 'completed' && jobStatus.status !== 'failed');
   const isCompleted = jobStatus?.status === 'completed';
+
+  const uploadedFiles = pdfUploadData?.files || [];
+  let runningPageOffset = 0;
+  const pdfFileRanges = uploadedFiles.map((f) => {
+    const startPage = runningPageOffset + 1;
+    const endPage = runningPageOffset + (f.page_count || 1);
+    const offset = runningPageOffset;
+    runningPageOffset = endPage;
+    return { startPage, endPage, offset };
+  });
+  const currentScanPage = jobStatus?.current_page || 1;
+  const scanningFileIndex = Math.max(
+    0,
+    pdfFileRanges.findIndex((r) => currentScanPage >= r.startPage && currentScanPage <= r.endPage),
+  );
+  const effectivePdfIndex = isScanning ? scanningFileIndex : Math.min(activePdfIndex, Math.max(0, uploadedFiles.length - 1));
+  const activePageOffset = pdfFileRanges[effectivePdfIndex]?.offset || 0;
 
   const panelCls = dark
     ? 'border-slate-800 bg-[#141e30] text-slate-100'
@@ -421,34 +448,81 @@ export default function ScannerWorkspace({ dark = true }) {
                   />
                 </label>
               </div>
-            ) : !jobId ? (
-              <div className="space-y-4">
-                <div className={`rounded-lg border p-3 text-xs ${dark ? 'border-slate-700 bg-slate-900/80' : 'border-slate-200 bg-slate-50'}`}>
-                  <div className="flex items-center justify-between font-medium">
-                    <span>
-                      Uploaded: {pdfUploadData.files.map((f) => `${f.filename} (${f.page_count}p)`).join(', ')}
-                    </span>
-                    <label className="cursor-pointer text-cyan-400 hover:underline">
-                      Change PDF
-                      <input type="file" accept=".pdf,application/pdf" multiple onChange={handlePdfSelect} className="hidden" />
-                    </label>
-                  </div>
-                </div>
-                <ScannedPdfViewer files={pdfFiles} isScanning={false} dark={dark} />
-              </div>
             ) : (
-              <div>
-                <div className="mb-2 flex items-center justify-between text-xs">
-                  <span className="truncate font-medium">
-                    Uploaded: {pdfUploadData.files[0]?.filename}
-                  </span>
-                  <label className="cursor-pointer text-cyan-400 hover:underline">
-                    Change PDF
-                    <input type="file" accept=".pdf,application/pdf" multiple onChange={handlePdfSelect} className="hidden" />
-                  </label>
+              <div className="space-y-3">
+                <div className={`rounded-lg border p-3 text-xs ${dark ? 'border-slate-700 bg-slate-900/80' : 'border-slate-200 bg-slate-50'}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-medium">
+                    <span>
+                      Uploaded: {uploadedFiles.length} PDF(s) ({runningPageOffset} pages total)
+                    </span>
+                    <div className="flex items-center gap-3">
+                      <label className="cursor-pointer text-cyan-400 hover:underline">
+                        Change PDF
+                        <input type="file" accept=".pdf,application/pdf" multiple onChange={handlePdfSelect} className="hidden" />
+                      </label>
+                      <label className="cursor-pointer text-emerald-400 hover:underline">
+                        Change Folder
+                        <input
+                          type="file"
+                          webkitdirectory=""
+                          directory=""
+                          multiple
+                          onChange={handlePdfSelect}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {uploadedFiles.length > 0 && (
+                    <div className="mt-2.5 max-h-36 space-y-1 overflow-y-auto pr-1">
+                      {uploadedFiles.map((f, idx) => {
+                        const range = pdfFileRanges[idx];
+                        const isSelected = idx === effectivePdfIndex;
+                        const fileDone = isCompleted || (isScanning && currentScanPage > range.endPage);
+                        const fileScanning = isScanning && currentScanPage >= range.startPage && currentScanPage <= range.endPage;
+                        return (
+                          <button
+                            key={f.file_id || `${f.filename}-${idx}`}
+                            type="button"
+                            onClick={() => !isScanning && setActivePdfIndex(idx)}
+                            className={`flex w-full items-center justify-between rounded border px-2.5 py-1.5 text-left text-[11px] transition ${
+                              isSelected
+                                ? dark
+                                  ? 'border-cyan-500/60 bg-cyan-500/10 text-cyan-200'
+                                  : 'border-indigo-400 bg-indigo-50 text-indigo-900'
+                                : dark
+                                ? 'border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700'
+                                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300'
+                            }`}
+                          >
+                            <span className="truncate pr-2">
+                              {idx + 1}. {f.filename} ({f.page_count}p)
+                            </span>
+                            {jobId && (
+                              <span
+                                className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                                  fileDone
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : fileScanning
+                                    ? 'bg-cyan-500/20 text-cyan-300'
+                                    : 'bg-slate-700/60 text-slate-400'
+                                }`}
+                              >
+                                {fileDone ? 'Done' : fileScanning ? 'Scanning...' : 'Queued'}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
+
                 <ScannedPdfViewer
                   files={pdfFiles}
+                  activeFileIndex={effectivePdfIndex}
+                  activeFilePageOffset={activePageOffset}
                   currentPage={jobStatus?.current_page || 1}
                   totalPages={jobStatus?.total_pages || 1}
                   isScanning={isScanning}

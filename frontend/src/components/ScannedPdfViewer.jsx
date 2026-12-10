@@ -9,6 +9,8 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
 
 export default function ScannedPdfViewer({
   files = [],
+  activeFileIndex = 0,
+  activeFilePageOffset = 0,
   currentPage = 1,
   totalPages = 1,
   isScanning = false,
@@ -22,17 +24,22 @@ export default function ScannedPdfViewer({
   const [numPages, setNumPages] = useState(totalPages || 1);
   const [glitterOn, setGlitterOn] = useState(true);
 
-  const activePage = isScanning ? currentPage : viewPage;
+  const selectedFile = files[activeFileIndex] || files[0];
+  const localScanPage = Math.max(1, currentPage - activeFilePageOffset);
+  const activePage = isScanning ? localScanPage : viewPage;
 
   useEffect(() => {
-    if (!files.length) return;
+    setViewPage(1);
+  }, [activeFileIndex, files]);
+
+  useEffect(() => {
+    if (!selectedFile) return;
     let cancelled = false;
     let pdfDoc = null;
 
     (async () => {
       try {
-        const file = files[0];
-        const buf = await file.arrayBuffer();
+        const buf = await selectedFile.arrayBuffer();
         pdfDoc = await pdfjsLib.getDocument({ data: buf }).promise;
         if (cancelled) return;
         setNumPages(pdfDoc.numPages);
@@ -54,9 +61,15 @@ export default function ScannedPdfViewer({
       cancelled = true;
       if (pdfDoc) pdfDoc.destroy();
     };
-  }, [files, activePage]);
+  }, [selectedFile, activePage]);
 
-  const pageRecords = records.filter((r) => r.page_number === activePage && r.row_bbox?.length === 4);
+  const pageRecords = records.filter((r) => {
+    if (r.page_number !== activePage || r.row_bbox?.length !== 4) return false;
+    if (files.length > 1 && selectedFile && r.source_file) {
+      return r.source_file === selectedFile.name;
+    }
+    return true;
+  });
 
   return (
     <div className="space-y-3">
