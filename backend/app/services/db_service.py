@@ -1,4 +1,5 @@
 import json
+import shutil
 import sqlite3
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -72,6 +73,24 @@ def init_db() -> None:
         conn.close()
 
 
+def delete_workbook_from_db(excel_id: str) -> bool:
+    """Remove a saved Master Excel and its stored files from SQLite and disk."""
+    conn = _get_conn()
+    try:
+        conn.execute("DELETE FROM master_attendance_updates WHERE excel_id = ?", (excel_id,))
+        conn.execute("DELETE FROM master_employees WHERE excel_id = ?", (excel_id,))
+        cur = conn.execute("DELETE FROM master_workbooks WHERE excel_id = ?", (excel_id,))
+        conn.commit()
+        deleted = cur.rowcount > 0
+    finally:
+        conn.close()
+
+    wb_dir = WORKBOOKS_DIR / excel_id
+    if wb_dir.exists():
+        shutil.rmtree(wb_dir, ignore_errors=True)
+    return deleted
+
+
 init_db()
 
 
@@ -128,6 +147,24 @@ def save_workbook_to_db(excel_id: str, filename: str, stored_path: Path, data: E
         conn.commit()
     finally:
         conn.close()
+
+
+def delete_workbook_from_db(excel_id: str) -> bool:
+    """Remove a saved Master Excel and its stored files from SQLite and disk."""
+    conn = _get_conn()
+    try:
+        conn.execute("DELETE FROM master_attendance_updates WHERE excel_id = ?", (excel_id,))
+        conn.execute("DELETE FROM master_employees WHERE excel_id = ?", (excel_id,))
+        cur = conn.execute("DELETE FROM master_workbooks WHERE excel_id = ?", (excel_id,))
+        conn.commit()
+        deleted = cur.rowcount > 0
+    finally:
+        conn.close()
+
+    wb_dir = WORKBOOKS_DIR / excel_id
+    if wb_dir.exists():
+        shutil.rmtree(wb_dir, ignore_errors=True)
+    return deleted
 
 
 def list_workbooks_from_db() -> List[Dict[str, Any]]:
@@ -231,3 +268,21 @@ def record_attendance_updates_in_db(
         conn.commit()
     finally:
         conn.close()
+
+
+def delete_workbook_from_db(excel_id: str) -> bool:
+    """Remove a saved Master Excel and its stored files from SQLite and disk."""
+    conn = _get_conn()
+    try:
+        conn.execute("DELETE FROM master_attendance_updates WHERE excel_id = ?", (excel_id,))
+        conn.execute("DELETE FROM master_employees WHERE excel_id = ?", (excel_id,))
+        cur = conn.execute("DELETE FROM master_workbooks WHERE excel_id = ?", (excel_id,))
+        conn.commit()
+        deleted = cur.rowcount > 0
+    finally:
+        conn.close()
+
+    wb_dir = WORKBOOKS_DIR / excel_id
+    if wb_dir.exists():
+        shutil.rmtree(wb_dir, ignore_errors=True)
+    return deleted

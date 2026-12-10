@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { CheckCircle2, Database, Download, FileSpreadsheet, FolderOpen, Play, RefreshCw, AlertCircle, Upload } from 'lucide-react';
+import { CheckCircle2, Database, Download, FileSpreadsheet, FolderOpen, Play, RefreshCw, AlertCircle, Trash2, Upload } from 'lucide-react';
 import {
+  deleteSavedMasterExcel,
   getProcessingStatus,
   listSavedMasterExcels,
   selectSavedMasterExcel,
@@ -73,6 +74,23 @@ export default function ScannerWorkspace({ dark = true }) {
       setExcelData(res);
     } catch (err) {
       setExcelError(err.response?.data?.detail || 'Failed to load saved Excel from DB.');
+    } finally {
+      setExcelLoading(false);
+    }
+  };
+
+  const handleDeleteSavedExcel = async () => {
+    if (!excelData?.excel_id) return;
+    setExcelError('');
+    setExcelLoading(true);
+    try {
+      await deleteSavedMasterExcel(excelData.excel_id);
+      setExcelData(null);
+      setLatestExport(null);
+      setTargetDateCol('');
+      await refreshSavedExcels();
+    } catch (err) {
+      setExcelError(err.response?.data?.detail || 'Failed to remove saved Excel.');
     } finally {
       setExcelLoading(false);
     }
@@ -250,6 +268,18 @@ export default function ScannerWorkspace({ dark = true }) {
                     </option>
                   ))}
                 </select>
+                {excelData?.excel_id && (
+                  <button
+                    type="button"
+                    onClick={handleDeleteSavedExcel}
+                    disabled={excelLoading}
+                    title="Remove selected Master Excel from DB"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/25 disabled:opacity-50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Remove
+                  </button>
+                )}
               </div>
             )}
 

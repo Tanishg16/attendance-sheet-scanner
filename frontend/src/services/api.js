@@ -35,6 +35,11 @@ export async function selectSavedMasterExcel(excelId) {
   return data;
 }
 
+export async function deleteSavedMasterExcel(excelId) {
+  const { data } = await api.delete(`/master-excel/${excelId}`);
+  return data;
+}
+
 export async function updateMasterExcelCell(excelId, payload) {
   const { data } = await api.patch(`/master-excel/${excelId}/cell`, payload);
   return data;

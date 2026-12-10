@@ -10,6 +10,7 @@ import openpyxl
 from app.schemas.models import ExcelUploadResponse, PdfFileInfo, PdfUploadResponse
 from app.services.db_service import (
     WORKBOOKS_DIR,
+    delete_workbook_from_db,
     get_workbook_meta_from_db,
     list_workbooks_from_db,
     save_workbook_to_db,
@@ -147,6 +148,16 @@ def select_saved_master_excel(excel_id: str):
     return _build_excel_response(excel_id, meta["filename"], excel_data)
 
 
+@router.delete("/master-excel/{excel_id}")
+def delete_saved_master_excel(excel_id: str):
+    with store.lock:
+        store.excels.pop(excel_id, None)
+    deleted = delete_workbook_from_db(excel_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Saved Master Excel not found.")
+    return {"status": "deleted", "excel_id": excel_id}
+
+
 class CellUpdateRequest(BaseModel):
     row_number: int
     col_index: int  # 0-based index in preview_headers
@@ -193,3 +204,13 @@ def update_master_excel_cell(excel_id: str, req: CellUpdateRequest):
             "data": excel_data,
         }
     return _build_excel_response(excel_id, meta["filename"], excel_data)
+
+
+@router.delete("/master-excel/{excel_id}")
+def delete_saved_master_excel(excel_id: str):
+    with store.lock:
+        store.excels.pop(excel_id, None)
+    deleted = delete_workbook_from_db(excel_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Saved Master Excel not found.")
+    return {"status": "deleted", "excel_id": excel_id}
