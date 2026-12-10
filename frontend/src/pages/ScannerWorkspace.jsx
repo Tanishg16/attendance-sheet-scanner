@@ -139,12 +139,23 @@ export default function ScannerWorkspace({ dark = true }) {
         const res = await getProcessingStatus(jobId);
         if (!active) return;
         setJobStatus(res);
-        if (res.status === 'completed' || res.status === 'failed') {
+        if (res.status === 'failed') {
+          setPdfError(res.error || res.message || 'Processing failed.');
+          return;
+        }
+        if (res.status === 'completed') {
           return;
         }
         timer = setTimeout(poll, 750);
-      } catch {
-        // ignore transient poll errors
+      } catch (err) {
+        if (!active) return;
+        if (err?.response?.status === 404) {
+          setPdfError('Processing job expired or server restarted. Please scan again.');
+          setJobStatus((prev) => (prev ? { ...prev, status: 'failed' } : null));
+          return;
+        }
+        // Retry on transient poll errors instead of freezing at 23%
+        timer = setTimeout(poll, 1500);
       }
     };
     poll();
