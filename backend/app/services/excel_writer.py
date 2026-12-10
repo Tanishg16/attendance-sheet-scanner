@@ -14,6 +14,8 @@ from app.utils.security import normalize_center, normalize_digits, normalize_nam
 
 PRESENT_FILL = PatternFill(start_color="FFE2EFDA", end_color="FFE2EFDA", fill_type="solid")
 PRESENT_FONT_COLOR = "FF276A3C"
+NEW_ROW_FILL = PatternFill(start_color="FFFFD6D6", end_color="FFFFD6D6", fill_type="solid")
+NEW_ROW_FONT_COLOR = "FF991B1B"
 
 
 def _find_center_insert_row(
@@ -223,6 +225,19 @@ def generate_updated_excel(
 
                 template_row = insert_at - 1 if insert_at - 1 > excel_data.header_row else excel_data.header_row + 1
                 _copy_row_style(ws, template_row, insert_at)
+                for c in range(1, ws.max_column + 1):
+                    r_cell = ws.cell(insert_at, c)
+                    r_cell.fill = copy(NEW_ROW_FILL)
+                    if r_cell.font:
+                        r_cell.font = Font(
+                            name=r_cell.font.name,
+                            size=r_cell.font.size,
+                            bold=r_cell.font.bold,
+                            italic=r_cell.font.italic,
+                            color=NEW_ROW_FONT_COLOR,
+                        )
+                    else:
+                        r_cell.font = Font(color=NEW_ROW_FONT_COLOR)
 
                 field_values = {
                     "state": rec.state,
