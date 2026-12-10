@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import doc_scanner, excel_export, processing, upload, verification
+from app.api import doc_scanner, excel_export, gemini_ocr, processing, upload, verification
 
 app = FastAPI(
     title="AI Attendance Automation API",
@@ -25,6 +25,7 @@ app.include_router(processing.router)
 app.include_router(verification.router)
 app.include_router(excel_export.router)
 app.include_router(doc_scanner.router)
+app.include_router(gemini_ocr.router)
 
 
 @app.get("/api/health")
