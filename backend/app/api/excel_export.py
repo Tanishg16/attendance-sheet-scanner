@@ -18,6 +18,7 @@ class CommitJsonRequest(BaseModel):
     attendance_mark_value: str = "P"
     overwrite_existing: bool = False
     require_ink_valid: bool = True
+    add_unmatched_records: bool = True
 
 
 def _is_ink_valid(rec) -> bool:
@@ -107,9 +108,9 @@ def commit_ocr_json_to_excel(job_id: str, req: CommitJsonRequest):
 
     approved_count = 0
     for rec in job.records:
-        if not rec.matched_excel_row:
-            continue
         if rec.verification_status == VerificationStatus.REJECTED:
+            continue
+        if not rec.matched_excel_row and not req.add_unmatched_records:
             continue
         if not req.require_ink_valid or _is_ink_valid(rec):
             rec.verification_status = VerificationStatus.APPROVED
@@ -119,6 +120,7 @@ def commit_ocr_json_to_excel(job_id: str, req: CommitJsonRequest):
         target_date_column=req.target_date_column,
         attendance_mark_value=req.attendance_mark_value,
         overwrite_existing=req.overwrite_existing,
+        add_unmatched_records=req.add_unmatched_records,
     )
     export_res = generate_excel(job_id, gen_req)
     return {
@@ -159,6 +161,7 @@ def generate_excel(job_id: str, req: GenerateExcelRequest):
         default_date_column=target_col,
         attendance_mark_value=req.attendance_mark_value,
         overwrite_existing=req.overwrite_existing,
+        add_unmatched_records=req.add_unmatched_records,
     )
 
     db_updates = [

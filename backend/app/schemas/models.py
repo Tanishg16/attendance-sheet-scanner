@@ -158,3 +158,4 @@ class GenerateExcelRequest(BaseModel):
     target_date_column: Optional[str] = None
     attendance_mark_value: str = "P"
     overwrite_existing: bool = False
+    add_unmatched_records: bool = False

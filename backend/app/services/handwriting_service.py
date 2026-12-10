@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 
 from app.services.oxr_service import is_oxr_enabled, parse_cell_with_oxr
-from app.services.paddle_ocr_service import get_ocr_engine
+from app.services.paddle_ocr_service import _run_rec_or_det, get_ocr_engine
 
 
 _CHAR_DIGIT_MAP = str.maketrans({
@@ -18,15 +18,49 @@ _CHAR_DIGIT_MAP = str.maketrans({
 })
 
 
+def _upscale_and_pad(gray: np.ndarray, min_height: int = 64, pad: int = 12) -> np.ndarray:
+    """Upscale small grayscale crops and add a white border so edge strokes aren't clipped."""
+    h, w = gray.shape[:2]
+    if h > 0 and h < min_height:
+        scale = min_height / float(h)
+        gray = cv2.resize(
+            gray, (max(1, int(round(w * scale))), min_height), interpolation=cv2.INTER_CUBIC
+        )
+    if pad > 0:
+        gray = cv2.copyMakeBorder(
+            gray, pad, pad, pad, pad, cv2.BORDER_CONSTANT, value=255
+        )
+    return gray
+
+
 def _preprocess_handwriting_crop(crop: np.ndarray) -> np.ndarray:
-    """Clean cell crop for handwriting recognition."""
+    """Clean cell crop for handwriting recognition using upscaling, CLAHE, and padding."""
     if crop is None or crop.size == 0:
         return crop
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if len(crop.shape) == 3 else crop
-    # Slight contrast boost
     clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(4, 4))
     enhanced = clahe.apply(gray)
-    return cv2.cvtColor(enhanced, cv2.COLOR_GRAY2BGR)
+    prepared = _upscale_and_pad(enhanced, min_height=64, pad=12)
+    return cv2.cvtColor(prepared, cv2.COLOR_GRAY2BGR)
+
+
+def _preprocess_handwriting_binarized(crop: np.ndarray) -> np.ndarray:
+    """Second-pass binarized crop to rescue faint or broken pen strokes."""
+    if crop is None or crop.size == 0:
+        return crop
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if len(crop.shape) == 3 else crop
+    prepared = _upscale_and_pad(gray, min_height=64, pad=0)
+    blurred = cv2.GaussianBlur(prepared, (3, 3), 0)
+    binary = cv2.adaptiveThreshold(
+        blurred, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 21, 10
+    )
+    # Invert, lightly close broken strokes, and invert back to black-on-white
+    inv = cv2.bitwise_not(binary)
+    kernel = np.ones((2, 2), np.uint8)
+    inv = cv2.morphologyEx(inv, cv2.MORPH_CLOSE, kernel)
+    clean = cv2.bitwise_not(inv)
+    clean = cv2.copyMakeBorder(clean, 12, 12, 12, 12, cv2.BORDER_CONSTANT, value=255)
+    return cv2.cvtColor(clean, cv2.COLOR_GRAY2BGR)
 
 
 def normalize_time_string(raw_text: str, default_period: str = "") -> Tuple[str, bool, str]:
@@ -103,22 +137,30 @@ def normalize_role_string(raw_text: str) -> Tuple[str, bool]:
 
 
 def recognize_handwritten_time(crop: np.ndarray, default_period: str = "") -> Tuple[str, float, bool, str]:
-    """Recognize handwritten In/Out time from a cropped cell."""
-    prep = _preprocess_handwriting_crop(crop)
-    engine = get_ocr_engine()
-    res, _ = engine(prep, use_det=False, use_cls=False, use_rec=True)
-    if not res:
-        # Fallback with detection enabled
-        res_det, _ = engine(prep)
-        if not res_det:
-            return "", 0.0, True, "No text detected in time cell"
-        raw = " ".join([r[1] for r in res_det])
-        conf = min([float(r[2]) for r in res_det])
-    else:
-        raw = " ".join([r[0] for r in res])
-        conf = min([float(r[1]) for r in res])
+    """Recognize handwritten In/Out time from a cropped cell using multi-pass CPU OCR."""
+    if crop is None or crop.size == 0:
+        return "", 0.0, True, "Empty time cell"
 
-    norm_time, is_ambig, note = normalize_time_string(raw, default_period=default_period)
+    engine = get_ocr_engine()
+    prep = _preprocess_handwriting_crop(crop)
+    raw, conf = _run_rec_or_det(engine, prep)
+    norm_time, is_ambig, note = (
+        normalize_time_string(raw, default_period=default_period)
+        if raw
+        else ("", True, "No text detected in time cell")
+    )
+
+    # Pass 2: adaptive binarized crop if Pass 1 was empty or ambiguous
+    if is_ambig:
+        bin_prep = _preprocess_handwriting_binarized(crop)
+        bin_raw, bin_conf = _run_rec_or_det(engine, bin_prep)
+        if bin_raw:
+            bin_norm, bin_ambig, bin_note = normalize_time_string(
+                bin_raw, default_period=default_period
+            )
+            if not bin_ambig or (not raw and bin_conf > conf):
+                norm_time, conf, is_ambig, note = bin_norm, bin_conf, bin_ambig, bin_note
+
     if is_ambig and is_oxr_enabled():
         oxr_raw = parse_cell_with_oxr(prep)
         if oxr_raw:
@@ -132,15 +174,32 @@ def recognize_handwritten_time(crop: np.ndarray, default_period: str = "") -> Tu
 
 
 def recognize_handwritten_role(crop: np.ndarray) -> Tuple[str, float, bool]:
-    """Recognize handwritten Role (RDM/INV) from a cropped cell."""
-    prep = _preprocess_handwriting_crop(crop)
-    engine = get_ocr_engine()
-    res, _ = engine(prep, use_det=False, use_cls=False, use_rec=True)
-    if not res:
+    """Recognize handwritten Role (RDM/INV) from a cropped cell using multi-pass CPU OCR."""
+    if crop is None or crop.size == 0:
         return "", 0.0, True
-    raw = " ".join([r[0] for r in res])
-    conf = min([float(r[1]) for r in res])
-    role, is_ambig = normalize_role_string(raw)
+
+    engine = get_ocr_engine()
+    prep = _preprocess_handwriting_crop(crop)
+    raw, conf = _run_rec_or_det(engine, prep)
+    role, is_ambig = normalize_role_string(raw) if raw else ("", True)
+
+    if is_ambig:
+        bin_prep = _preprocess_handwriting_binarized(crop)
+        bin_raw, bin_conf = _run_rec_or_det(engine, bin_prep)
+        if bin_raw:
+            bin_role, bin_ambig = normalize_role_string(bin_raw)
+            if not bin_ambig or (not role and bin_conf > conf):
+                role, conf, is_ambig = bin_role, bin_conf, bin_ambig
+
+    if is_ambig and is_oxr_enabled():
+        oxr_raw = parse_cell_with_oxr(prep)
+        if oxr_raw:
+            oxr_role, oxr_ambig = normalize_role_string(oxr_raw)
+            if not oxr_ambig:
+                return oxr_role, 0.88, False
+            if oxr_role and not role:
+                role, is_ambig = oxr_role, oxr_ambig
+
     if is_ambig:
         conf = min(conf, 0.70)
     return role, round(conf, 3), is_ambig
