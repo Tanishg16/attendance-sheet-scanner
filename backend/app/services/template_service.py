@@ -13,6 +13,31 @@ from app.services.signature_service import detect_signature_presence
 from app.utils.security import mask_aadhaar, mask_contact, normalize_digits
 
 
+def _is_header_or_banner_row(emp_name: str, mob_raw: str, aad_raw: str) -> bool:
+    """Return True if a detected row is a table header or section banner rather than a staff row."""
+    name_u = emp_name.strip().upper()
+    mob_u = mob_raw.strip().upper()
+    aad_u = aad_raw.strip().upper()
+    combined = f"{name_u} {mob_u} {aad_u}"
+
+    if name_u in {"NAME", "MAME", "STAFF NAME", "EMPLOYEE NAME", "S.NO", "SL NO", "SL. NO."}:
+        return True
+    if "MOBILE" in mob_u or "AADHAR" in aad_u or "AADHAAR" in aad_u:
+        return True
+
+    banner_keywords = (
+        "DETAILS OF THE STAFF",
+        "DAY-WISE",
+        "DAY WISE",
+        "ATTENDANCE SHEET",
+        "RE-EXAM",
+        "NAME OF THE",
+        "VENUE MANAGER",
+        "TOTAL PRESENT",
+    )
+    return any(kw in combined for kw in banner_keywords)
+
+
 def detect_table_grid(img: np.ndarray) -> Tuple[List[int], List[int]]:
     """Dynamically detect horizontal and vertical table grid lines."""
     h, w = img.shape[:2]
@@ -118,7 +143,7 @@ def extract_rows_from_page(
         header = extract_page_header(img, img.shape[0] // 4)
         return header, []
 
-    # Locate the column header row ("NAME", "MOBILE NUMBER", ...)
+    # Locate the column header row ("NAME", "MOBILE NUMBER", "AADHAR NUMBER", ...)
     header_idx: Optional[int] = None
     for i in range(len(h_ys) - 1):
         row_h = h_ys[i + 1] - h_ys[i]
@@ -129,10 +154,47 @@ def extract_rows_from_page(
         if not txt:
             det_res = ocr_full_region(cell0)
             txt = " ".join([r[0] for r in det_res])
-        u = txt.upper()
-        if ("NAME" in u or "MAME" in u) and "CENTRE" not in u and "CENTER" not in u:
-            header_idx = i
-            break
+        u = txt.upper().strip()
+        if (
+            ("NAME" in u or "MAME" in u)
+            and "CENTRE" not in u
+            and "CENTER" not in u
+            and "OF THE" not in u
+            and "VENUE" not in u
+            and "MANAGER" not in u
+        ):
+            # Confirm against adjacent header columns so title/metadata rows are never mistaken for headers
+            cell1 = img[h_ys[i] + 3:h_ys[i + 1] - 3, v_xs[1] + 3:v_xs[2] - 3]
+            cell2 = img[h_ys[i] + 3:h_ys[i + 1] - 3, v_xs[2] + 3:v_xs[3] - 3]
+            txt1, _ = ocr_single_cell(cell1)
+            txt2, _ = ocr_single_cell(cell2)
+            u1, u2 = txt1.upper(), txt2.upper()
+            if (
+                u == "NAME"
+                or u == "MAME"
+                or "MOBILE" in u1
+                or "PHONE" in u1
+                or "CONTACT" in u1
+                or "AADHAR" in u2
+                or "AADHAAR" in u2
+            ):
+                header_idx = i
+                break
+
+    if header_idx is None:
+        # Secondary scan: locate row by MOBILE NUMBER / AADHAR NUMBER columns
+        for i in range(len(h_ys) - 1):
+            row_h = h_ys[i + 1] - h_ys[i]
+            if row_h < 35:
+                continue
+            cell1 = img[h_ys[i] + 3:h_ys[i + 1] - 3, v_xs[1] + 3:v_xs[2] - 3]
+            cell2 = img[h_ys[i] + 3:h_ys[i + 1] - 3, v_xs[2] + 3:v_xs[3] - 3]
+            txt1, _ = ocr_single_cell(cell1)
+            txt2, _ = ocr_single_cell(cell2)
+            if "MOBILE" in txt1.upper() or "AADHAR" in txt2.upper() or "AADHAAR" in txt2.upper():
+                header_idx = i
+                break
+
     if header_idx is None and len(h_ys) > 6:
         # Fallback: standard template has 5 header lines before the NAME row
         header_idx = 5
@@ -180,6 +242,10 @@ def extract_rows_from_page(
 
         # Skip blank / diagonal-strikethrough rows (must have at least 2 letters in name or 6 digits in mobile/aadhaar)
         if not re.search(r"[A-Za-z]{2,}", emp_name) and len(mob_digits) < 6 and len(aad_digits) < 6:
+            continue
+
+        # Skip table header or section banner rows (e.g. "DETAILS OF THE STAFF", "NAME | MOBILE NUMBER | ...")
+        if _is_header_or_banner_row(emp_name, mob_raw, aad_raw):
             continue
 
         in_time, in_conf, in_ambig, in_note = recognize_handwritten_time(in_crop, default_period=in_period)
