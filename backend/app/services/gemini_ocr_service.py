@@ -1,9 +1,12 @@
 import json
 import logging
 import os
+import re
 import threading
 import time
-from typing import Any, Dict, List, Optional
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import fitz  # PyMuPDF
@@ -37,6 +40,9 @@ class GeminiAttendanceRow(BaseModel):
 class GeminiOcrPageResult(BaseModel):
     page: int = 1
     attendance_date: Optional[str] = Field(default=None, description="Sheet date if visible")
+    center_name: Optional[str] = Field(default=None, description="Center or venue name if visible")
+    state: Optional[str] = Field(default=None, description="State name if visible")
+    city: Optional[str] = Field(default=None, description="City name if visible")
     raw_text: str = Field(default="", description="Full extracted text from the page")
     rows: List[GeminiAttendanceRow] = Field(default_factory=list, description="Structured attendance rows")
 
@@ -234,3 +240,131 @@ def run_gemini_ocr(
             "total_output_tokens": total_out_tokens,
         },
     }
+
+
+def extract_rows_from_page_with_gemini(
+    img: np.ndarray,
+    page_number: int,
+    source_file: str,
+    start_serial: int,
+    crops_dir: Path,
+    job_id: str,
+) -> Tuple[Dict[str, Any], List[Any]]:
+    """Full-page OCR extraction using Gemini OCR for the attendance pipeline."""
+    from app.schemas.models import AttendanceRecord, ConfidenceLevel
+    from app.services.excel_reader import parse_date_header
+    from app.services.handwriting_service import normalize_role_string, normalize_time_string
+    from app.utils.security import mask_contact, normalize_digits
+
+    client = _get_genai_client()
+    model_name = os.getenv("GEMINI_OCR_MODEL", DEFAULT_MODEL).strip() or DEFAULT_MODEL
+    timeout_sec = float(os.getenv("GEMINI_OCR_TIMEOUT_SEC", str(DEFAULT_TIMEOUT_SEC)))
+    prompt = (
+        "Extract header metadata (attendance_date, center_name, state, city) and all "
+        "employee attendance rows from this attendance sheet. Preserve handwritten In Time, "
+        "Out Time, and Role (e.g. RDM/INV) accurately without inventing missing digits."
+    )
+
+    jpeg_bytes = _prepare_jpeg_bytes(img)
+    out = _call_gemini_single_page(
+        client=client,
+        jpeg_bytes=jpeg_bytes,
+        page_num=page_number,
+        model_name=model_name,
+        prompt=prompt,
+        timeout_sec=timeout_sec,
+    )
+    parsed = out.get("result") or {}
+    raw_date = (parsed.get("attendance_date") or "").strip()
+    iso_date = parse_date_header(raw_date) if raw_date else ""
+    header_info: Dict[str, Any] = {
+        "state": (parsed.get("state") or "").strip(),
+        "city": (parsed.get("city") or "").strip(),
+        "venue_manager": "",
+        "attendance_date": iso_date or raw_date,
+        "raw_date": raw_date,
+        "total_present_count": "",
+        "center_name": (parsed.get("center_name") or "").strip(),
+    }
+
+    crops_dir.mkdir(parents=True, exist_ok=True)
+    page_crop_id = f"gemini_p{page_number}_{uuid.uuid4().hex[:6]}"
+    cv2.imwrite(str(crops_dir / f"{page_crop_id}.jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+
+    records: List[AttendanceRecord] = []
+    serial = start_serial
+    for idx, row in enumerate(parsed.get("rows") or [], start=1):
+        emp_name = (row.get("name") or "").strip()
+        mob_digits = normalize_digits(row.get("contact") or "")
+        if not re.search(r"[A-Za-z]{2,}", emp_name) and len(mob_digits) < 6:
+            continue
+
+        in_raw = (row.get("in_time") or "").strip()
+        out_raw = (row.get("out_time") or "").strip()
+        role_raw = (row.get("role") or "").strip()
+
+        in_time, in_ambig, in_note = (
+            normalize_time_string(in_raw, default_period="AM")
+            if in_raw
+            else ("", True, "No In Time detected")
+        )
+        out_time, out_ambig, out_note = (
+            normalize_time_string(out_raw, default_period="PM")
+            if out_raw
+            else ("", True, "No Out Time detected")
+        )
+        role, role_ambig = (
+            normalize_role_string(role_raw) if role_raw else ("", True)
+        )
+
+        notes: List[str] = [f"Extracted via Gemini ({model_name})"]
+        if in_note:
+            notes.append(f"In Time: {in_note}")
+        if out_note:
+            notes.append(f"Out Time: {out_note}")
+        if role_ambig:
+            notes.append("Role OCR uncertain; please verify")
+
+        valid_in = bool(re.match(r"^\d{1,2}:\d{2}\b", in_time))
+        valid_out = bool(re.match(r"^\d{1,2}:\d{2}\b", out_time))
+        overall_conf = 0.90 if (valid_in and valid_out and not role_ambig) else 0.74
+        if not valid_in or not valid_out:
+            conf_level = ConfidenceLevel.LOW
+        elif in_ambig or out_ambig or role_ambig:
+            conf_level = ConfidenceLevel.MEDIUM
+        else:
+            conf_level = ConfidenceLevel.HIGH
+
+        records.append(
+            AttendanceRecord(
+                record_id=f"rec_{uuid.uuid4().hex[:10]}",
+                serial_number=serial,
+                source_file=source_file,
+                page_number=page_number,
+                row_index=idx,
+                employee_name=emp_name,
+                contact_number=mob_digits,
+                contact_masked=mask_contact(mob_digits),
+                aadhaar_number="",
+                aadhaar_masked="",
+                center_name=header_info["center_name"],
+                state=header_info["state"],
+                city=header_info["city"],
+                attendance_date=header_info["attendance_date"],
+                in_time=in_time,
+                out_time=out_time,
+                role=role,
+                signature_present=True,
+                signature_ink_ratio=0.0,
+                ocr_confidence=overall_conf,
+                in_time_confidence=0.90 if valid_in else 0.5,
+                out_time_confidence=0.90 if valid_out else 0.5,
+                role_confidence=0.90 if not role_ambig else 0.5,
+                confidence_level=conf_level,
+                notes=notes,
+                row_crop_url=f"/api/attendance/crop/{job_id}/{page_crop_id}",
+            )
+        )
+        serial += 1
+
+    return header_info, records

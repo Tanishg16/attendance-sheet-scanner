@@ -51,12 +51,19 @@ class ExcelUploadResponse(BaseModel):
     preview_rows: List[Dict[str, Any]] = Field(default_factory=list)
 
 
+class OcrModel(str, Enum):
+    PADDLE = "paddle"
+    VERYFI = "veryfi"
+    GEMINI = "gemini"
+
+
 class ProcessRequest(BaseModel):
     batch_id: str
     excel_id: str
     target_date_column: Optional[str] = None
     attendance_mark_value: str = "P"
     overwrite_existing: bool = False
+    ocr_model: OcrModel = OcrModel.PADDLE
 
 
 class ProcessingStatusResponse(BaseModel):

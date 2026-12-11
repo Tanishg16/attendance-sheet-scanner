@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
-import { CheckCircle2, Database, Download, FileSpreadsheet, FolderOpen, Play, RefreshCw, AlertCircle, Trash2, Upload } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, ChevronDown, Cpu, Database, Download, FileSpreadsheet, FolderOpen, Play, RefreshCw, AlertCircle, Sparkles, Trash2, Upload } from 'lucide-react';
 import {
   deleteSavedMasterExcel,
+  getOcrModels,
   getProcessingStatus,
   listSavedMasterExcels,
   selectSavedMasterExcel,
@@ -13,6 +14,30 @@ import {
 import ScannedPdfViewer from '../components/ScannedPdfViewer';
 import ExcelSheetViewer from '../components/ExcelSheetViewer';
 import Verification from './Verification';
+
+const DEFAULT_OCR_MODELS = [
+  {
+    id: 'paddle',
+    label: 'PaddleOCR (Local ONNX v4)',
+    provider: 'Local',
+    configured: true,
+    description: 'Local CPU OCR — zero external data transfer',
+  },
+  {
+    id: 'veryfi',
+    label: 'Veryfi OCR',
+    provider: 'Cloud API',
+    configured: false,
+    description: 'Full-page Veryfi OCR API (requires VERYFI_* keys)',
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini OCR',
+    provider: 'Cloud API',
+    configured: false,
+    description: 'Full-page Gemini Vision OCR (requires GEMINI_API_KEY)',
+  },
+];
 
 export default function ScannerWorkspace({ dark = true }) {
   // Excel state (Left panel)
@@ -35,6 +60,25 @@ export default function ScannerWorkspace({ dark = true }) {
 
   useEffect(() => {
     refreshSavedExcels();
+    getOcrModels()
+      .then((res) => {
+        if (Array.isArray(res?.models) && res.models.length) {
+          setOcrModels(res.models);
+        }
+      })
+      .catch(() => {
+        // keep default models list if offline
+      });
+  }, []);
+
+  useEffect(() => {
+    const handleOutsideClick = (e) => {
+      if (modelMenuRef.current && !modelMenuRef.current.contains(e.target)) {
+        setModelMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
   // PDF state (Right panel)
@@ -43,6 +87,12 @@ export default function ScannerWorkspace({ dark = true }) {
   const [activePdfIndex, setActivePdfIndex] = useState(0);
   const [pdfLoading, setPdfLoading] = useState(false);
   const [pdfError, setPdfError] = useState('');
+
+  // OCR Model selection state
+  const [ocrModels, setOcrModels] = useState(DEFAULT_OCR_MODELS);
+  const [selectedOcrModel, setSelectedOcrModel] = useState('paddle');
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const modelMenuRef = useRef(null);
 
   // Processing state
   const [jobId, setJobId] = useState(null);
@@ -139,6 +189,7 @@ export default function ScannerWorkspace({ dark = true }) {
         excel_id: excelData.excel_id,
         target_date_column: targetDateCol || null,
         attendance_mark_value: markValue,
+        ocr_model: selectedOcrModel,
       });
       setJobId(res.job_id);
       setJobStatus(res);
@@ -403,10 +454,98 @@ export default function ScannerWorkspace({ dark = true }) {
           <div>
             <div className="mb-4 flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold">2. Filled Attendance PDF / Photo (Right)</h2>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-400">
-                <span className="h-2 w-2 rounded-full bg-emerald-400" />
-                PaddleOCR Online (ONNX v4)
-              </span>
+              <div className="relative" ref={modelMenuRef}>
+                {(() => {
+                  const activeModel = ocrModels.find((m) => m.id === selectedOcrModel) || ocrModels[0];
+                  return (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isScanning}
+                        onClick={() => setModelMenuOpen((prev) => !prev)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                          activeModel.configured
+                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-400 hover:bg-emerald-500/25'
+                            : 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+                        } disabled:cursor-not-allowed disabled:opacity-50`}
+                        title="Select OCR Model"
+                      >
+                        <span
+                          className={`h-2 w-2 rounded-full ${
+                            activeModel.configured ? 'bg-emerald-400' : 'bg-amber-400'
+                          }`}
+                        />
+                        {activeModel.id === 'paddle' ? (
+                          <Cpu className="h-3 w-3" />
+                        ) : (
+                          <Sparkles className="h-3 w-3" />
+                        )}
+                        <span>{activeModel.label}</span>
+                        <ChevronDown className="h-3 w-3 opacity-80" />
+                      </button>
+
+                      {modelMenuOpen && (
+                        <div
+                          className={`absolute right-0 z-30 mt-1.5 w-72 rounded-xl border p-1.5 shadow-xl ${
+                            dark
+                              ? 'border-slate-700 bg-slate-900 text-slate-100'
+                              : 'border-slate-200 bg-white text-slate-900'
+                          }`}
+                        >
+                          <div className={`px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider ${subText}`}>
+                            Select OCR Model
+                          </div>
+                          {ocrModels.map((m) => {
+                            const isSelected = m.id === selectedOcrModel;
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedOcrModel(m.id);
+                                  setModelMenuOpen(false);
+                                }}
+                                className={`flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition ${
+                                  isSelected
+                                    ? dark
+                                      ? 'bg-indigo-500/20 text-indigo-200'
+                                      : 'bg-indigo-50 text-indigo-700'
+                                    : dark
+                                      ? 'hover:bg-slate-800'
+                                      : 'hover:bg-slate-100'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 font-medium">
+                                    <span
+                                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                        m.configured ? 'bg-emerald-400' : 'bg-amber-400'
+                                      }`}
+                                    />
+                                    <span className="truncate">{m.label}</span>
+                                  </div>
+                                  <div className={`mt-0.5 text-[10px] ${subText}`}>
+                                    {m.description}
+                                  </div>
+                                </div>
+                                <span
+                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                                    m.configured
+                                      ? 'bg-emerald-500/15 text-emerald-400'
+                                      : 'bg-amber-500/15 text-amber-400'
+                                  }`}
+                                >
+                                  {m.configured ? m.provider : 'Key Missing'}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
+              </div>
             </div>
 
             {!pdfUploadData ? (
@@ -540,7 +679,7 @@ export default function ScannerWorkspace({ dark = true }) {
 
           <div className="mt-4 flex items-center justify-between border-t border-slate-800/60 pt-3">
             <span className={`text-xs ${subText}`}>
-              Local ONNX OCR — zero external data transfer
+              {(ocrModels.find((m) => m.id === selectedOcrModel) || ocrModels[0]).description}
             </span>
             <button
               type="button"

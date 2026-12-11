@@ -50,6 +50,11 @@ export async function updateMasterExcelCell(excelId, payload) {
   return data;
 }
 
+export async function getOcrModels() {
+  const { data } = await api.get('/attendance/ocr-models');
+  return data;
+}
+
 export async function startProcessing(payload) {
   const { data } = await api.post('/attendance/process', payload);
   return data;

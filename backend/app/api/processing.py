@@ -4,13 +4,21 @@ import uuid
 from typing import Dict, List
 from fastapi import APIRouter, HTTPException
 
-from app.schemas.models import ProcessRequest, ProcessingStatusResponse
+from app.schemas.models import OcrModel, ProcessRequest, ProcessingStatusResponse
 from app.services.excel_reader import read_master_excel
+from app.services.gemini_ocr_service import (
+    extract_rows_from_page_with_gemini,
+    is_gemini_ocr_enabled,
+)
 from app.services.image_service import deskew_image
 from app.services.job_store import PROCESSED_DIR, JobState, store
 from app.services.matching_service import match_records_against_excel
 from app.services.pdf_service import iter_pdf_pages_as_images
 from app.services.template_service import extract_rows_from_page
+from app.services.veryfi_service import (
+    extract_rows_from_page_with_veryfi,
+    is_veryfi_enabled,
+)
 
 router = APIRouter(prefix="/api/attendance", tags=["processing"])
 
@@ -70,9 +78,14 @@ def _run_processing_job(job: JobState, req: ProcessRequest):
                     img, _skew = deskew_image(img)
 
                     _update_job(job, 4, "Extracting printed information", base_pct + 4, f"Page {page_num}/{total_pages}: Extracting headers, names, contacts & Aadhaar...")
-                    _update_job(job, 5, "Recognizing handwritten In/Out Times", base_pct + 8, f"Page {page_num}/{total_pages}: Recognizing handwritten In/Out Times, roles & signatures...")
+                    _update_job(job, 5, "Recognizing handwritten In/Out Times", base_pct + 8, f"Page {page_num}/{total_pages}: Recognizing handwritten In/Out Times, roles & signatures ({req.ocr_model.value})...")
 
-                    hdr, recs = extract_rows_from_page(img, page_num, fname, serial, crops_dir, job.job_id)
+                    if req.ocr_model == OcrModel.VERYFI:
+                        hdr, recs = extract_rows_from_page_with_veryfi(img, page_num, fname, serial, crops_dir, job.job_id)
+                    elif req.ocr_model == OcrModel.GEMINI:
+                        hdr, recs = extract_rows_from_page_with_gemini(img, page_num, fname, serial, crops_dir, job.job_id)
+                    else:
+                        hdr, recs = extract_rows_from_page(img, page_num, fname, serial, crops_dir, job.job_id)
 
                     if hdr.get("attendance_date"):
                         last_valid_date = hdr["attendance_date"]
@@ -172,12 +185,52 @@ def _run_processing_job(job: JobState, req: ProcessRequest):
             job.message = f"Processing failed: {exc}"
 
 
+@router.get("/ocr-models")
+def list_ocr_models():
+    """Return available OCR engines and whether their API credentials are configured."""
+    return {
+        "models": [
+            {
+                "id": OcrModel.PADDLE.value,
+                "label": "PaddleOCR (Local ONNX v4)",
+                "provider": "Local",
+                "configured": True,
+                "description": "Local CPU OCR — zero external data transfer",
+            },
+            {
+                "id": OcrModel.VERYFI.value,
+                "label": "Veryfi OCR",
+                "provider": "Cloud API",
+                "configured": is_veryfi_enabled(),
+                "description": "Full-page Veryfi OCR API (requires VERYFI_* keys)",
+            },
+            {
+                "id": OcrModel.GEMINI.value,
+                "label": "Gemini OCR",
+                "provider": "Cloud API",
+                "configured": is_gemini_ocr_enabled(),
+                "description": "Full-page Gemini Vision OCR (requires GEMINI_API_KEY)",
+            },
+        ]
+    }
+
+
 @router.post("/process", response_model=ProcessingStatusResponse)
 def start_processing(req: ProcessRequest):
     if req.batch_id not in store.batches:
         raise HTTPException(status_code=404, detail="Uploaded PDF batch not found.")
     if req.excel_id not in store.excels:
         raise HTTPException(status_code=404, detail="Uploaded Master Excel not found.")
+    if req.ocr_model == OcrModel.VERYFI and not is_veryfi_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail="Veryfi OCR is not configured. Set VERYFI_CLIENT_ID, VERYFI_CLIENT_SECRET, VERYFI_USERNAME, and VERYFI_API_KEY.",
+        )
+    if req.ocr_model == OcrModel.GEMINI and not is_gemini_ocr_enabled():
+        raise HTTPException(
+            status_code=400,
+            detail="Gemini OCR is not configured. Set GEMINI_API_KEY.",
+        )
 
     job_id = f"job_{uuid.uuid4().hex[:10]}"
     job = JobState(job_id=job_id, batch_id=req.batch_id, excel_id=req.excel_id)
