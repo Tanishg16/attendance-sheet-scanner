@@ -2,6 +2,7 @@ import shutil
 import uuid
 from pathlib import Path
 from typing import List
+from typing import List, Optional
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -16,6 +17,7 @@ from app.services.db_service import (
     save_workbook_to_db,
 )
 from app.services.excel_reader import ExcelWorkbookData, read_master_excel
+from app.services.excel_reader import ExcelWorkbookData, read_master_excel, read_workbook_view
 from app.services.job_store import TEMP_DIR, store
 from app.services.pdf_service import get_pdf_page_count
 from app.utils.security import mask_aadhaar, mask_contact
@@ -161,7 +163,23 @@ def delete_saved_master_excel(excel_id: str):
 class CellUpdateRequest(BaseModel):
     row_number: int
     col_index: int  # 0-based index in preview_headers
+    col_index: int  # 0-based index
     value: str
+    sheet_name: Optional[str] = None
+
+
+@router.get("/master-excel/{excel_id}/workbook-view")
+def get_master_excel_workbook_view(excel_id: str):
+    meta = get_workbook_meta_from_db(excel_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Master Excel not found.")
+    path = Path(meta["stored_path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Excel file missing on disk.")
+    try:
+        return read_workbook_view(path)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Failed to render workbook view: {exc}")
 
 
 @router.get("/master-excel/{excel_id}/download")
@@ -190,6 +208,8 @@ def update_master_excel_cell(excel_id: str, req: CellUpdateRequest):
 
     wb = openpyxl.load_workbook(path)
     ws = wb[meta["primary_sheet"]]
+    target_sheet = req.sheet_name if req.sheet_name and req.sheet_name in wb.sheetnames else meta["primary_sheet"]
+    ws = wb[target_sheet]
     ws.cell(req.row_number, req.col_index + 1, value=req.value if req.value != "" else None)
     wb.save(path)
     wb.close()

@@ -269,3 +269,256 @@ def read_master_excel(filepath: Path, custom_mapping: Optional[Dict[str, int]] =
         total_row_index=total_row_index,
         raw_headers=raw_headers,
     )
+
+
+_DEFAULT_THEME_COLORS = [
+    "FFFFFF", "000000", "E7E6E6", "44546A",
+    "4472C4", "ED7D31", "A5A5A5", "FFC000",
+    "5B9BD5", "70AD47", "0563C1", "954F72",
+]
+
+
+def _extract_theme_colors(wb: openpyxl.Workbook) -> List[str]:
+    """Parse workbook theme XML to extract the 12 base theme hex colors."""
+    colors = list(_DEFAULT_THEME_COLORS)
+    theme_bytes = getattr(wb, "loaded_theme", None)
+    if not theme_bytes:
+        return colors
+    try:
+        import xml.etree.ElementTree as ET
+        root = ET.fromstring(theme_bytes)
+        ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
+        clr_scheme = root.find(".//a:clrScheme", ns)
+        if clr_scheme is None:
+            return colors
+        tag_order = [
+            "lt1", "dk1", "lt2", "dk2",
+            "accent1", "accent2", "accent3", "accent4",
+            "accent5", "accent6", "hlink", "folHlink",
+        ]
+        for idx, tag in enumerate(tag_order):
+            el = clr_scheme.find(f"a:{tag}", ns)
+            if el is None:
+                continue
+            srgb = el.find("a:srgbClr", ns)
+            sys_clr = el.find("a:sysClr", ns)
+            if srgb is not None and srgb.attrib.get("val"):
+                colors[idx] = srgb.attrib["val"].upper()
+            elif sys_clr is not None and sys_clr.attrib.get("lastClr"):
+                colors[idx] = sys_clr.attrib["lastClr"].upper()
+    except Exception:
+        pass
+    return colors
+
+
+def _apply_tint(hex_rgb: str, tint: float) -> str:
+    """Apply OpenXML tint (-1.0 to 1.0) to a 6-char hex RGB color."""
+    if not tint:
+        return f"#{hex_rgb}"
+    r = int(hex_rgb[0:2], 16)
+    g = int(hex_rgb[2:4], 16)
+    b = int(hex_rgb[4:6], 16)
+    if tint < 0:
+        factor = 1.0 + tint
+        r = int(round(r * factor))
+        g = int(round(g * factor))
+        b = int(round(b * factor))
+    else:
+        r = int(round(r * (1.0 - tint) + 255 * tint))
+        g = int(round(g * (1.0 - tint) + 255 * tint))
+        b = int(round(b * (1.0 - tint) + 255 * tint))
+    r = max(0, min(255, r))
+    g = max(0, min(255, g))
+    b = max(0, min(255, b))
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+
+def _resolve_color(color_obj: Any, theme_colors: List[str], is_fill: bool = False) -> Optional[str]:
+    if color_obj is None:
+        return None
+    ctype = getattr(color_obj, "type", None)
+    if ctype == "rgb":
+        rgb = str(color_obj.rgb or "").upper()
+        if len(rgb) == 8:
+            if rgb == "00000000" and is_fill:
+                return None
+            if rgb.startswith("00") and is_fill:
+                return None
+            return f"#{rgb[2:]}"
+        if len(rgb) == 6:
+            return f"#{rgb}"
+    elif ctype == "theme":
+        t_idx = color_obj.theme
+        if isinstance(t_idx, int) and 0 <= t_idx < len(theme_colors):
+            base = theme_colors[t_idx]
+            tint = float(getattr(color_obj, "tint", 0.0) or 0.0)
+            return _apply_tint(base, tint)
+    elif ctype == "indexed":
+        idx = color_obj.indexed
+        from openpyxl.styles.colors import COLOR_INDEX
+        if isinstance(idx, int) and 0 <= idx < len(COLOR_INDEX):
+            rgb = COLOR_INDEX[idx]
+            if len(rgb) == 8 and rgb != "00000000":
+                return f"#{rgb[2:]}"
+    return None
+
+
+def _format_cell_value(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, datetime.datetime):
+        if val.hour == 0 and val.minute == 0 and val.second == 0:
+            return val.strftime("%d-%b-%Y")
+        return val.strftime("%d-%b-%Y %H:%M")
+    if isinstance(val, datetime.date):
+        return val.strftime("%d-%b-%Y")
+    if isinstance(val, float):
+        if val.is_integer():
+            return str(int(val))
+        return f"{val:.2f}".rstrip("0").rstrip(".")
+    return str(val)
+
+
+def read_workbook_view(filepath: Path) -> Dict[str, Any]:
+    """Read all sheets with exact cell values, formulas, colors, fonts, merges, and dimensions."""
+    wb_f = openpyxl.load_workbook(filepath, data_only=False)
+    wb_v = openpyxl.load_workbook(filepath, data_only=True)
+    theme_colors = _extract_theme_colors(wb_f)
+
+    sheets: List[Dict[str, Any]] = []
+
+    for name in wb_f.sheetnames:
+        ws_f = wb_f[name]
+        ws_v = wb_v[name]
+
+        max_row = min(ws_f.max_row or 1, 800)
+        max_col = min(ws_f.max_column or 1, 80)
+
+        # Column widths in px
+        col_widths: List[int] = []
+        for c in range(1, max_col + 1):
+            col_letter = openpyxl.utils.get_column_letter(c)
+            dim = ws_f.column_dimensions.get(col_letter)
+            w = getattr(dim, "width", None) if dim else None
+            if w and w > 0:
+                col_widths.append(max(45, min(360, int(w * 7.5 + 10))))
+            else:
+                col_widths.append(100)
+
+        # Merged cells map
+        merges: Dict[Tuple[int, int], Dict[str, int]] = {}
+        covered_cells = set()
+        for rng in ws_f.merged_cells.ranges:
+            if rng.min_row > max_row or rng.min_col > max_col:
+                continue
+            r_end = min(rng.max_row, max_row)
+            c_end = min(rng.max_col, max_col)
+            merges[(rng.min_row, rng.min_col)] = {
+                "rowSpan": r_end - rng.min_row + 1,
+                "colSpan": c_end - rng.min_col + 1,
+            }
+            for rr in range(rng.min_row, r_end + 1):
+                for cc in range(rng.min_col, c_end + 1):
+                    if (rr, cc) != (rng.min_row, rng.min_col):
+                        covered_cells.add((rr, cc))
+
+        rows_data: List[Dict[str, Any]] = []
+        for r in range(1, max_row + 1):
+            r_dim = ws_f.row_dimensions.get(r)
+            r_height_pt = getattr(r_dim, "height", None) if r_dim else None
+            r_height = max(22, min(120, int(r_height_pt * 1.33))) if r_height_pt else 24
+
+            cells_data: List[Optional[Dict[str, Any]]] = []
+            for c in range(1, max_col + 1):
+                if (r, c) in covered_cells:
+                    cells_data.append(None)
+                    continue
+
+                cell_f = ws_f.cell(r, c)
+                cell_v = ws_v.cell(r, c)
+                raw_f = cell_f.value
+                raw_v = cell_v.value
+
+                formula = None
+                if isinstance(raw_f, str) and raw_f.startswith("="):
+                    formula = raw_f
+                    display_val = _format_cell_value(raw_v) if raw_v is not None else raw_f
+                else:
+                    display_val = _format_cell_value(raw_f)
+
+                style: Dict[str, Any] = {}
+                fill = cell_f.fill
+                if fill and fill.fill_type and fill.fill_type != "none":
+                    bg = _resolve_color(fill.fgColor, theme_colors, is_fill=True)
+                    if bg:
+                        style["bg"] = bg
+
+                font = cell_f.font
+                if font:
+                    fg = _resolve_color(font.color, theme_colors, is_fill=False)
+                    if fg:
+                        style["fg"] = fg
+                    if font.bold:
+                        style["bold"] = True
+                    if font.italic:
+                        style["italic"] = True
+                    if font.underline and font.underline != "none":
+                        style["underline"] = True
+                    if font.size and font.size != 11:
+                        style["fontSize"] = int(font.size)
+
+                align = cell_f.alignment
+                if align:
+                    if align.horizontal and align.horizontal != "general":
+                        style["align"] = align.horizontal
+                    if align.vertical:
+                        style["valign"] = align.vertical
+                    if align.wrap_text:
+                        style["wrap"] = True
+
+                border = cell_f.border
+                if border:
+                    b_sides = {}
+                    for side_name in ("top", "bottom", "left", "right"):
+                        side = getattr(border, side_name, None)
+                        if side and side.style:
+                            b_col = _resolve_color(side.color, theme_colors, is_fill=False) or "#4b5563"
+                            b_sides[side_name] = {
+                                "style": side.style,
+                                "color": b_col,
+                            }
+                    if b_sides:
+                        style["borders"] = b_sides
+
+                merge_info = merges.get((r, c))
+                cell_obj: Dict[str, Any] = {
+                    "v": display_val,
+                }
+                if formula:
+                    cell_obj["f"] = formula
+                if style:
+                    cell_obj["s"] = style
+                if merge_info:
+                    cell_obj["rowSpan"] = merge_info["rowSpan"]
+                    cell_obj["colSpan"] = merge_info["colSpan"]
+
+                cells_data.append(cell_obj)
+
+            rows_data.append({
+                "row_number": r,
+                "height": r_height,
+                "cells": cells_data,
+            })
+
+        sheets.append({
+            "name": name,
+            "max_row": max_row,
+            "max_col": max_col,
+            "col_widths": col_widths,
+            "rows": rows_data,
+        })
+
+    wb_f.close()
+    wb_v.close()
+    return {"sheets": sheets}
+

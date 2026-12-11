@@ -40,6 +40,11 @@ export async function deleteSavedMasterExcel(excelId) {
   return data;
 }
 
+export async function getMasterExcelWorkbookView(excelId) {
+  const { data } = await api.get(`/master-excel/${excelId}/workbook-view`);
+  return data;
+}
+
 export async function updateMasterExcelCell(excelId, payload) {
   const { data } = await api.patch(`/master-excel/${excelId}/cell`, payload);
   return data;

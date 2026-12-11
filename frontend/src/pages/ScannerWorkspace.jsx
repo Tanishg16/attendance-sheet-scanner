@@ -11,6 +11,7 @@ import {
   updateMasterExcelCell,
 } from '../services/api';
 import ScannedPdfViewer from '../components/ScannedPdfViewer';
+import ExcelSheetViewer from '../components/ExcelSheetViewer';
 import Verification from './Verification';
 
 export default function ScannerWorkspace({ dark = true }) {
@@ -334,70 +335,24 @@ export default function ScannerWorkspace({ dark = true }) {
                   </div>
                 </div>
 
-                {/* Scrollable Full Excel Sheet Preview */}
-                <div
-                  className={`max-h-[320px] overflow-auto rounded-lg border text-[11px] ${
-                    dark ? 'border-slate-800 bg-slate-950/70' : 'border-slate-200 bg-slate-50'
-                  }`}
-                >
-                  <table className="min-w-full divide-y divide-slate-800 text-left">
-                    <thead className={dark ? 'sticky top-0 z-10 bg-slate-900 text-slate-300' : 'sticky top-0 z-10 bg-slate-100 text-slate-700'}>
-                      <tr>
-                        <th className="px-2 py-2 text-slate-500">#</th>
-                        {(excelData.preview_headers || []).map((hdr, idx) => (
-                          <th key={idx} className="px-2.5 py-2 whitespace-nowrap font-semibold">
-                            {hdr || `Col ${idx + 1}`}
-                          </th>
-                        ))}
-                      </tr>
-                    </thead>
-                    <tbody className={dark ? 'divide-y divide-slate-800/70' : 'divide-y divide-slate-200'}>
-                      {previewRows.map((r) => {
-                        const isMatched = matchedRowSet.has(r.row_number);
-                        return (
-                          <tr
-                            key={r.row_number}
-                            className={isMatched ? 'bg-emerald-500/15 text-emerald-200' : ''}
-                          >
-                            <td className="px-2 py-1.5 font-mono text-slate-500">{r.row_number}</td>
-                            {(r.cells || []).map((val, cIdx) => {
-                              const isPresent = val === 'P';
-                              return (
-                                <td
-                                  key={cIdx}
-                                  contentEditable
-                                  suppressContentEditableWarning
-                                  onBlur={async (e) => {
-                                    const nextVal = e.currentTarget.textContent.trim();
-                                    if (nextVal !== String(val || '').trim() && excelData?.excel_id) {
-                                      try {
-                                        const updated = await updateMasterExcelCell(excelData.excel_id, {
-                                          row_number: r.row_number,
-                                          col_index: cIdx,
-                                          value: nextVal,
-                                        });
-                                        setExcelData(updated);
-                                      } catch {
-                                        // ignore
-                                      }
-                                    }
-                                  }}
-                                  className={`px-2.5 py-1.5 whitespace-nowrap outline-none focus:ring-1 focus:ring-cyan-400 ${
-                                    isPresent
-                                      ? 'bg-emerald-500/20 text-center font-semibold text-emerald-300'
-                                      : ''
-                                  }`}
-                                >
-                                  {val}
-                                </td>
-                              );
-                            })}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                {/* Authentic Excel Sheet Viewer */}
+                <ExcelSheetViewer
+                  excelData={excelData}
+                  matchedRowSet={matchedRowSet}
+                  updatedOnly={updatedOnly}
+                  isCompleted={isCompleted}
+                  refreshTrigger={latestExport?.filename || jobStatus?.status || ''}
+                  onCellUpdate={async (rowNumber, colIndex, nextVal, sheetName) => {
+                    if (!excelData?.excel_id) return;
+                    const updated = await updateMasterExcelCell(excelData.excel_id, {
+                      row_number: rowNumber,
+                      col_index: colIndex,
+                      value: nextVal,
+                      sheet_name: sheetName,
+                    });
+                    setExcelData(updated);
+                  }}
+                />
               </div>
             )}
 
