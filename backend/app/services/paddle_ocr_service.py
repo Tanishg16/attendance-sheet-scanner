@@ -18,11 +18,42 @@ def get_ocr_engine() -> RapidOCR:
     return _ocr_instance
 
 
+def has_cell_ink(cell_img: np.ndarray, min_pixels: int = 8) -> bool:
+    """Fast check for whether a cell contains any foreground text/ink pixels (handles tinted backgrounds)."""
+    if cell_img is None or cell_img.size == 0:
+        return False
+    gray = cv2.cvtColor(cell_img, cv2.COLOR_BGR2GRAY) if len(cell_img.shape) == 3 else cell_img
+    h, w = gray.shape[:2]
+    # Ignore 3px edges so table border lines aren't mistaken for text
+    inner = gray[3:max(4, h - 3), 3:max(4, w - 3)] if h > 8 and w > 8 else gray
+    bg = float(np.percentile(inner, 75))
+    return int(np.count_nonzero(inner < (bg - 22.0))) >= min_pixels
+
+
+def _trim_whitespace(img: np.ndarray, margin: int = 4) -> np.ndarray:
+    """Trim excess white margins around cell text so wide cells don't squish small text during recognition."""
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
+    mask = gray < 235
+    coords = np.argwhere(mask)
+    if coords.size == 0:
+        return img
+    y0, x0 = coords.min(axis=0)
+    y1, x1 = coords.max(axis=0) + 1
+    h, w = gray.shape[:2]
+    y0 = max(0, int(y0) - margin)
+    x0 = max(0, int(x0) - margin)
+    y1 = min(h, int(y1) + margin)
+    x1 = min(w, int(x1) + margin)
+    if y1 <= y0 or x1 <= x0:
+        return img
+    return img[y0:y1, x0:x1]
+
+
 def _prepare_cell_for_ocr(
-    cell_img: np.ndarray, min_height: int = 48, pad: int = 10, enhance: bool = False
+    cell_img: np.ndarray, min_height: int = 48, pad: int = 10, enhance: bool = False, trim: bool = False
 ) -> np.ndarray:
-    """Upscale small cell crops, optionally boost contrast, and add white padding."""
-    img = cell_img
+    """Upscale small cell crops, optionally trim margins, boost contrast, and add white padding."""
+    img = _trim_whitespace(cell_img) if trim else cell_img
     if len(img.shape) == 2:
         img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
 
@@ -76,7 +107,7 @@ def ocr_full_region(img: np.ndarray) -> List[Tuple[str, float, List[List[float]]
 
 def ocr_single_cell(cell_img: np.ndarray) -> Tuple[str, float]:
     """Run CPU-optimized recognition on a cropped single-line table cell."""
-    if cell_img is None or cell_img.size == 0:
+    if cell_img is None or cell_img.size == 0 or not has_cell_ink(cell_img):
         return "", 0.0
     engine = get_ocr_engine()
 
@@ -88,6 +119,13 @@ def ocr_single_cell(cell_img: np.ndarray) -> Tuple[str, float]:
         prep_enh = _prepare_cell_for_ocr(cell_img, min_height=56, pad=12, enhance=True)
         enh_text, enh_conf = _run_rec_or_det(engine, prep_enh)
         if enh_text and (not text or enh_conf > conf):
-            return enh_text, enh_conf
+            text, conf = enh_text, enh_conf
+
+    # Third pass: trim excess whitespace on wide/faint cells if still empty or weak confidence
+    if not text or conf < 0.78:
+        prep_trim = _prepare_cell_for_ocr(cell_img, min_height=56, pad=12, enhance=True, trim=True)
+        trim_text, trim_conf = _run_rec_or_det(engine, prep_trim)
+        if trim_text and (not text or trim_conf > conf):
+            return trim_text, trim_conf
 
     return text, conf

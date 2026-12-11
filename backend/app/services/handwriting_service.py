@@ -4,7 +4,7 @@ import cv2
 import numpy as np
 
 from app.services.oxr_service import is_oxr_enabled, parse_cell_with_oxr
-from app.services.paddle_ocr_service import _run_rec_or_det, get_ocr_engine
+from app.services.paddle_ocr_service import _run_rec_or_det, get_ocr_engine, has_cell_ink
 
 
 _CHAR_DIGIT_MAP = str.maketrans({
@@ -138,7 +138,7 @@ def normalize_role_string(raw_text: str) -> Tuple[str, bool]:
 
 def recognize_handwritten_time(crop: np.ndarray, default_period: str = "") -> Tuple[str, float, bool, str]:
     """Recognize handwritten In/Out time from a cropped cell using multi-pass CPU OCR."""
-    if crop is None or crop.size == 0:
+    if crop is None or crop.size == 0 or not has_cell_ink(crop):
         return "", 0.0, True, "Empty time cell"
 
     engine = get_ocr_engine()
@@ -175,7 +175,7 @@ def recognize_handwritten_time(crop: np.ndarray, default_period: str = "") -> Tu
 
 def recognize_handwritten_role(crop: np.ndarray) -> Tuple[str, float, bool]:
     """Recognize handwritten Role (RDM/INV) from a cropped cell using multi-pass CPU OCR."""
-    if crop is None or crop.size == 0:
+    if crop is None or crop.size == 0 or not has_cell_ink(crop):
         return "", 0.0, True
 
     engine = get_ocr_engine()

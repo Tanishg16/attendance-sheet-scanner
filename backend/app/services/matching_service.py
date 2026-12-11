@@ -39,6 +39,75 @@ def _center_matches(pdf_center: str, excel_center: str) -> bool:
     return compact_pdf == compact_xls or compact_pdf in compact_xls or compact_xls in compact_pdf
 
 
+def _digit_similarity(a: str, b: str) -> float:
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    return SequenceMatcher(None, a, b).ratio()
+
+
+def _score_employees(
+    pool: List[Dict[str, Any]],
+    pdf_contact: str,
+    pdf_aadhaar: str,
+    pdf_name: str,
+    pdf_center: str,
+) -> List[Tuple[float, Dict[str, Any], str, bool]]:
+    """Score candidate Excel rows against one extracted PDF record."""
+    scored: List[Tuple[float, Dict[str, Any], str, bool]] = []
+    pdf_mob10 = pdf_contact[-10:] if len(pdf_contact) >= 10 else pdf_contact
+    pdf_aad12 = pdf_aadhaar[-12:] if len(pdf_aadhaar) >= 12 else pdf_aadhaar
+
+    for emp in pool:
+        same_center = _center_matches(pdf_center, emp["center_name"])
+        emp_mob = emp["contact_digits"]
+        emp_mob10 = emp_mob[-10:] if len(emp_mob) >= 10 else emp_mob
+        emp_aad = emp["aadhaar_digits"]
+        emp_aad12 = emp_aad[-12:] if len(emp_aad) >= 12 else emp_aad
+
+        contact_match = len(pdf_mob10) == 10 and len(emp_mob10) == 10 and pdf_mob10 == emp_mob10
+        aadhaar_match = len(pdf_aad12) == 12 and len(emp_aad12) == 12 and pdf_aad12 == emp_aad12
+        name_sim = _name_similarity(pdf_name, emp["employee_name"])
+
+        score = 0.0
+        reasons = []
+        if contact_match:
+            score += 0.55
+            reasons.append("Contact match")
+        elif len(pdf_mob10) >= 8 and len(emp_mob10) == 10:
+            mob_sim = _digit_similarity(pdf_mob10, emp_mob10)
+            if mob_sim >= 0.80:
+                score += 0.35 * mob_sim
+                reasons.append(f"Fuzzy contact ({int(mob_sim * 100)}%)")
+
+        if aadhaar_match:
+            score += 0.45
+            reasons.append("Aadhaar match")
+        elif len(pdf_aad12) >= 10 and len(emp_aad12) == 12:
+            aad_sim = _digit_similarity(pdf_aad12, emp_aad12)
+            if aad_sim >= 0.83:
+                score += 0.30 * aad_sim
+                reasons.append(f"Fuzzy Aadhaar ({int(aad_sim * 100)}%)")
+
+        if name_sim >= 0.85:
+            score += 0.30 * name_sim
+            reasons.append(f"Name match ({int(name_sim * 100)}%)")
+        elif name_sim >= 0.60:
+            score += 0.15 * name_sim
+            reasons.append(f"Partial name ({int(name_sim * 100)}%)")
+
+        if same_center and score > 0:
+            score += 0.20
+            reasons.append("Center match")
+
+        if score >= 0.35:
+            scored.append((score, emp, ", ".join(reasons), same_center))
+
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return scored
+
+
 def match_records_against_excel(
     records: List[AttendanceRecord],
     excel_data: ExcelWorkbookData,
@@ -91,37 +160,10 @@ def match_records_against_excel(
             center_pool = [emp for emp in employees if _center_matches(pdf_center, emp["center_name"])]
         search_pool = center_pool if center_pool else employees
 
-        # Step 2: Score employees within the filtered pool
-        scored: List[Tuple[float, Dict[str, Any], str, bool]] = []
-        for emp in search_pool:
-            same_center = _center_matches(pdf_center, emp["center_name"])
-            contact_match = len(pdf_contact) >= 10 and pdf_contact == emp["contact_digits"]
-            aadhaar_match = len(pdf_aadhaar) >= 12 and pdf_aadhaar == emp["aadhaar_digits"]
-            name_sim = _name_similarity(pdf_name, emp["employee_name"])
-
-            score = 0.0
-            reasons = []
-            if contact_match:
-                score += 0.55
-                reasons.append("Contact match")
-            if aadhaar_match:
-                score += 0.45
-                reasons.append("Aadhaar match")
-            if name_sim >= 0.85:
-                score += 0.30 * name_sim
-                reasons.append(f"Name match ({int(name_sim * 100)}%)")
-            elif name_sim >= 0.60:
-                score += 0.15 * name_sim
-                reasons.append(f"Partial name ({int(name_sim * 100)}%)")
-
-            if same_center and score > 0:
-                score += 0.20
-                reasons.append("Center match")
-
-            if score >= 0.35:
-                scored.append((score, emp, ", ".join(reasons), same_center))
-
-        scored.sort(key=lambda x: x[0], reverse=True)
+        # Step 2: Score employees within the filtered pool, falling back to full workbook if none match
+        scored = _score_employees(search_pool, pdf_contact, pdf_aadhaar, pdf_name, pdf_center)
+        if not scored and search_pool is not employees:
+            scored = _score_employees(employees, pdf_contact, pdf_aadhaar, pdf_name, pdf_center)
 
         # Build top candidates for UI
         for sc, emp, reason, _ in scored[:5]:

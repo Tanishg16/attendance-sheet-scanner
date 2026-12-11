@@ -1,3 +1,4 @@
+from bisect import bisect_right
 import re
 import uuid
 from pathlib import Path
@@ -91,10 +92,50 @@ def detect_table_grid(img: np.ndarray) -> Tuple[List[int], List[int]]:
     return h_ys, v_xs
 
 
-def extract_page_header(img: np.ndarray, header_bottom_y: int) -> Dict[str, Any]:
+def _map_page_ocr_to_grid(
+    items: List[Tuple[str, float, List[List[float]]]],
+    h_ys: List[int],
+    v_xs: List[int],
+) -> Dict[Tuple[int, int], Tuple[str, float]]:
+    """Map full-page OCR detections into (row_idx, col_idx) cells in one pass."""
+    buckets: Dict[Tuple[int, int], List[Tuple[float, str, float]]] = {}
+    max_r = len(h_ys) - 2
+    max_c = len(v_xs) - 2
+    for text, score, box in items:
+        t = (text or "").strip()
+        if not t or not box:
+            continue
+        cx = sum(pt[0] for pt in box) / len(box)
+        cy = sum(pt[1] for pt in box) / len(box)
+        r_i = bisect_right(h_ys, cy) - 1
+        c_i = bisect_right(v_xs, cx) - 1
+        if 0 <= r_i <= max_r and 0 <= c_i <= max_c:
+            buckets.setdefault((r_i, c_i), []).append((cx, t, float(score)))
+
+    grid: Dict[Tuple[int, int], Tuple[str, float]] = {}
+    for key, entries in buckets.items():
+        entries.sort(key=lambda e: e[0])
+        joined = " ".join(e[1] for e in entries)
+        min_conf = min(e[2] for e in entries)
+        grid[key] = (joined, min_conf)
+    return grid
+
+
+def extract_page_header(
+    img: np.ndarray,
+    header_bottom_y: int,
+    precomputed_items: Optional[List[Tuple[str, float, List[List[float]]]]] = None,
+) -> Dict[str, Any]:
     """Extract State, City, Venue Manager, Date, Total Present Count, and Center Name."""
-    crop = img[0:max(100, header_bottom_y), :]
-    items = ocr_full_region(crop)
+    limit_y = max(100, header_bottom_y)
+    if precomputed_items is not None:
+        items = [
+            it for it in precomputed_items
+            if it[2] and (sum(pt[1] for pt in it[2]) / len(it[2])) <= limit_y
+        ]
+    else:
+        crop = img[0:limit_y, :]
+        items = ocr_full_region(crop)
     info: Dict[str, Any] = {
         "state": "",
         "city": "",
@@ -139,9 +180,23 @@ def extract_rows_from_page(
 ) -> Tuple[Dict[str, Any], List[AttendanceRecord]]:
     """Extract header metadata and all valid employee attendance rows from one page."""
     h_ys, v_xs = detect_table_grid(img)
+    page_items = ocr_full_region(img)
     if len(h_ys) < 7 or len(v_xs) < 8:
-        header = extract_page_header(img, img.shape[0] // 4)
+        header = extract_page_header(img, img.shape[0] // 4, precomputed_items=page_items)
         return header, []
+
+    grid_cells = _map_page_ocr_to_grid(page_items, h_ys, v_xs)
+
+    def _cell_text(r_i: int, c_i: int, crop: np.ndarray, min_conf: float = 0.82, min_digits: int = 0) -> Tuple[str, float]:
+        g_txt, g_conf = grid_cells.get((r_i, c_i), ("", 0.0))
+        if g_txt and g_conf >= min_conf and (min_digits == 0 or len(normalize_digits(g_txt)) >= min_digits):
+            return g_txt, g_conf
+        c_txt, c_conf = ocr_single_cell(crop)
+        if not g_txt:
+            return c_txt, c_conf
+        if c_txt and (c_conf > g_conf or (min_digits > 0 and len(normalize_digits(c_txt)) > len(normalize_digits(g_txt)))):
+            return c_txt, c_conf
+        return g_txt, g_conf
 
     # Locate the column header row ("NAME", "MOBILE NUMBER", "AADHAR NUMBER", ...)
     header_idx: Optional[int] = None
@@ -150,7 +205,7 @@ def extract_rows_from_page(
         if row_h < 35:
             continue
         cell0 = img[h_ys[i] + 3:h_ys[i + 1] - 3, v_xs[0] + 3:v_xs[1] - 3]
-        txt, _ = ocr_single_cell(cell0)
+        txt, _ = _cell_text(i, 0, cell0, min_conf=0.50)
         if not txt:
             det_res = ocr_full_region(cell0)
             txt = " ".join([r[0] for r in det_res])
@@ -166,8 +221,8 @@ def extract_rows_from_page(
             # Confirm against adjacent header columns so title/metadata rows are never mistaken for headers
             cell1 = img[h_ys[i] + 3:h_ys[i + 1] - 3, v_xs[1] + 3:v_xs[2] - 3]
             cell2 = img[h_ys[i] + 3:h_ys[i + 1] - 3, v_xs[2] + 3:v_xs[3] - 3]
-            txt1, _ = ocr_single_cell(cell1)
-            txt2, _ = ocr_single_cell(cell2)
+            txt1, _ = _cell_text(i, 1, cell1, min_conf=0.50)
+            txt2, _ = _cell_text(i, 2, cell2, min_conf=0.50)
             u1, u2 = txt1.upper(), txt2.upper()
             if (
                 u == "NAME"
@@ -189,9 +244,29 @@ def extract_rows_from_page(
                 continue
             cell1 = img[h_ys[i] + 3:h_ys[i + 1] - 3, v_xs[1] + 3:v_xs[2] - 3]
             cell2 = img[h_ys[i] + 3:h_ys[i + 1] - 3, v_xs[2] + 3:v_xs[3] - 3]
-            txt1, _ = ocr_single_cell(cell1)
-            txt2, _ = ocr_single_cell(cell2)
+            txt1, _ = _cell_text(i, 1, cell1, min_conf=0.50)
+            txt2, _ = _cell_text(i, 2, cell2, min_conf=0.50)
             if "MOBILE" in txt1.upper() or "AADHAR" in txt2.upper() or "AADHAAR" in txt2.upper():
+                header_idx = i
+                break
+
+    if header_idx is None:
+        # Tertiary scan: original relaxed NAME match (still excluding centre/venue metadata rows)
+        for i in range(len(h_ys) - 1):
+            row_h = h_ys[i + 1] - h_ys[i]
+            if row_h < 35:
+                continue
+            cell0 = img[h_ys[i] + 3:h_ys[i + 1] - 3, v_xs[0] + 3:v_xs[1] - 3]
+            txt, _ = _cell_text(i, 0, cell0, min_conf=0.50)
+            u = txt.upper()
+            if (
+                ("NAME" in u or "MAME" in u)
+                and "CENTRE" not in u
+                and "CENTER" not in u
+                and "OF THE" not in u
+                and "VENUE" not in u
+                and "MANAGER" not in u
+            ):
                 header_idx = i
                 break
 
@@ -200,16 +275,16 @@ def extract_rows_from_page(
         header_idx = 5
 
     if header_idx is None:
-        header = extract_page_header(img, h_ys[4])
+        header = extract_page_header(img, h_ys[4], precomputed_items=page_items)
         return header, []
 
-    header_info = extract_page_header(img, h_ys[header_idx])
+    header_info = extract_page_header(img, h_ys[header_idx], precomputed_items=page_items)
 
     # Check IN TIME / OUT TIME header for AM / PM hints
     in_hdr = img[h_ys[header_idx] + 2:h_ys[header_idx + 1] - 2, v_xs[3] + 2:v_xs[4] - 2]
     out_hdr = img[h_ys[header_idx] + 2:h_ys[header_idx + 1] - 2, v_xs[4] + 2:v_xs[5] - 2]
-    in_hdr_txt, _ = ocr_single_cell(in_hdr)
-    out_hdr_txt, _ = ocr_single_cell(out_hdr)
+    in_hdr_txt, _ = _cell_text(header_idx, 3, in_hdr, min_conf=0.50)
+    out_hdr_txt, _ = _cell_text(header_idx, 4, out_hdr, min_conf=0.50)
     in_period = "AM" if "AM" in in_hdr_txt.upper() or "AN" in in_hdr_txt.upper() else "AM"
     out_period = "PM" if "PM" in out_hdr_txt.upper() else "PM"
 
@@ -233,9 +308,9 @@ def extract_rows_from_page(
         role_crop = img[y1 + pad:y2 - pad, v_xs[5] + pad:v_xs[6] - pad]
         sign_crop = img[y1 + pad:y2 - pad, v_xs[6] + pad:v_xs[7] - pad]
 
-        emp_name, name_conf = ocr_single_cell(name_crop)
-        mob_raw, mob_conf = ocr_single_cell(mob_crop)
-        aad_raw, aad_conf = ocr_single_cell(aad_crop)
+        emp_name, name_conf = _cell_text(r_i, 0, name_crop, min_conf=0.82)
+        mob_raw, mob_conf = _cell_text(r_i, 1, mob_crop, min_conf=0.82, min_digits=10)
+        aad_raw, aad_conf = _cell_text(r_i, 2, aad_crop, min_conf=0.82, min_digits=12)
 
         mob_digits = normalize_digits(mob_raw)
         aad_digits = normalize_digits(aad_raw)
