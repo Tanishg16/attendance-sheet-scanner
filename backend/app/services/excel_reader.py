@@ -71,15 +71,22 @@ def _match_header_role(header_text: str) -> Optional[str]:
         return "city"
     if "center" in h or "centre" in h:
         return "center_name"
-    if "representative" in h or "manager" in h:
+    if "representative" in h or "retresentative" in h or "manager" in h:
         return "representative"
     if "emp" in h and "id" in h:
         return "employee_id"
-    if "name" in h and ("inv" in h or "rdm" in h or "emp" in h or "staff" in h or h == "name"):
+    if "name" in h and not any(
+        excl in h
+        for excl in (
+            "center", "centre", "state", "city", "venue", "manager",
+            "representative", "retresentative", "father", "mother",
+            "bank", "company", "vendor", "exam", "shift", "file", "sheet",
+        )
+    ):
         return "employee_name"
-    if "contact" in h or "mobile" in h or "phone" in h:
+    if "contact" in h or "mobile" in h or "phone" in h or h.startswith("mob") or "ph no" in h or "cell" in h:
         return "contact_number"
-    if "aadhar" in h or "aadhaar" in h:
+    if "aadhar" in h or "aadhaar" in h or "adhar" in h or "adhaar" in h:
         return "aadhaar_number"
     if "remark" in h:
         return "remarks"
@@ -176,6 +183,51 @@ def read_master_excel(filepath: Path, custom_mapping: Optional[Dict[str, int]] =
 
     if custom_mapping:
         col_map.update(custom_mapping)
+
+    # Data-driven fallback if name/contact/aadhaar headers used unconventional wording
+    if "employee_name" not in col_map or "contact_number" not in col_map or "aadhaar_number" not in col_map:
+        mapped_cols = set(col_map.values()) | {dc["col_idx"] for dc in date_columns}
+        sample_rows = list(ws.iter_rows(min_row=header_row + 1, max_row=header_row + 25, values_only=True))
+        num_cols = max((len(r) for r in sample_rows), default=len(header_vals))
+        if "contact_number" not in col_map:
+            for c_idx in range(1, num_cols + 1):
+                if c_idx in mapped_cols:
+                    continue
+                hits = sum(
+                    1 for r in sample_rows
+                    if c_idx - 1 < len(r) and len(normalize_digits(str(r[c_idx - 1] or ""))) == 10
+                )
+                if hits >= 3:
+                    col_map["contact_number"] = c_idx
+                    mapped_cols.add(c_idx)
+                    break
+        if "aadhaar_number" not in col_map:
+            for c_idx in range(1, num_cols + 1):
+                if c_idx in mapped_cols:
+                    continue
+                hits = sum(
+                    1 for r in sample_rows
+                    if c_idx - 1 < len(r) and len(normalize_digits(str(r[c_idx - 1] or ""))) == 12
+                )
+                if hits >= 3:
+                    col_map["aadhaar_number"] = c_idx
+                    mapped_cols.add(c_idx)
+                    break
+        if "employee_name" not in col_map:
+            best_name_col = None
+            best_hits = 0
+            for c_idx in range(1, num_cols + 1):
+                if c_idx in mapped_cols:
+                    continue
+                hits = sum(
+                    1 for r in sample_rows
+                    if c_idx - 1 < len(r) and re.search(r"[A-Za-z]{2,}", str(r[c_idx - 1] or ""))
+                )
+                if hits > best_hits:
+                    best_hits = hits
+                    best_name_col = c_idx
+            if best_name_col is not None and best_hits >= 3:
+                col_map["employee_name"] = best_name_col
 
     employees: List[Dict[str, Any]] = []
     centers_set = set()
