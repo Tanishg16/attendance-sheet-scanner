@@ -23,6 +23,7 @@ from app.services.gemini_ocr_service import (
 from app.services.image_service import deskew_image
 from app.services.job_store import PROCESSED_DIR, JobState, store
 from app.services.matching_service import match_records_against_excel
+from app.services.paddle_ocr_service import is_english_rec_model_active
 from app.services.pdf_service import iter_pdf_pages_as_images
 from app.services.template_service import extract_rows_from_page
 from app.services.veryfi_service import (
@@ -232,14 +233,19 @@ def list_recent_activity_logs(hours: float = 8.0, level: str = "", limit: int = 
 @router.get("/ocr-models")
 def list_ocr_models():
     """Return available OCR engines and whether their API credentials are configured."""
+    en_active = is_english_rec_model_active()
     return {
         "models": [
             {
                 "id": OcrModel.PADDLE.value,
-                "label": "PaddleOCR (Local ONNX v4)",
+                "label": "PaddleOCR (English ONNX)" if en_active else "PaddleOCR (Local ONNX v4)",
                 "provider": "Local",
                 "configured": True,
-                "description": "Local CPU OCR — zero external data transfer",
+                "description": (
+                    "Local CPU English-only ONNX OCR — faster & lightweight"
+                    if en_active
+                    else "Local CPU OCR — zero external data transfer"
+                ),
             },
             {
                 "id": OcrModel.VERYFI.value,

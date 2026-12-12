@@ -19,10 +19,10 @@ import Verification from './Verification';
 const DEFAULT_OCR_MODELS = [
   {
     id: 'paddle',
-    label: 'PaddleOCR (Local ONNX v4)',
+    label: 'PaddleOCR (English ONNX)',
     provider: 'Local',
     configured: true,
-    description: 'Local CPU OCR — zero external data transfer',
+    description: 'Local CPU English-only ONNX OCR — faster & lightweight',
   },
   {
     id: 'veryfi',

@@ -11,6 +11,13 @@ _ocr_lock = Lock()
 _DEFAULT_EN_REC_MODEL = Path(__file__).resolve().parents[2] / "models" / "en_PP-OCRv3_rec_infer.onnx"
 
 
+def is_english_rec_model_active() -> bool:
+    """Return True if the lightweight English-only ONNX recognition model is available."""
+    custom_rec = os.getenv("RAPIDOCR_REC_MODEL_PATH", "").strip()
+    rec_path = Path(custom_rec) if custom_rec else _DEFAULT_EN_REC_MODEL
+    return rec_path.is_file()
+
+
 def get_ocr_engine() -> RapidOCR:
     """Return a singleton RapidOCR instance (preferring lightweight English-only rec model if present)."""
     global _ocr_instance

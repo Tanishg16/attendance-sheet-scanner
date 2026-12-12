@@ -207,6 +207,29 @@ def match_records_against_excel(
             s for s in scored if s[3] and s[0] >= 0.65 and abs(s[0] - best_score) < 0.08
         ]
 
+        # Tie-breaker 1: if multiple centers share the same name, prefer exact State + City match
+        if len(same_center_strong) > 1 and (pdf_state or pdf_city):
+            loc_filtered = [
+                s for s in same_center_strong
+                if (not pdf_state or not s[1]["state"] or pdf_state in normalize_name(s[1]["state"]).replace(" ", "") or normalize_name(s[1]["state"]).replace(" ", "") in pdf_state)
+                and (not pdf_city or not s[1]["city"] or pdf_city in normalize_name(s[1]["city"]).replace(" ", "") or normalize_name(s[1]["city"]).replace(" ", "") in pdf_city)
+            ]
+            if loc_filtered and len(loc_filtered) < len(same_center_strong):
+                same_center_strong = loc_filtered
+                best_score, best_emp, best_reason, best_same_center = loc_filtered[0]
+
+        # Tie-breaker 2: if all strong candidates are the same person (same mobile/aadhaar), pick first unused row
+        if len(same_center_strong) > 1 and best_score >= 0.85:
+            unique_ids = {
+                (s[1]["contact_digits"][-10:] if len(s[1]["contact_digits"]) >= 10 else s[1]["aadhaar_digits"])
+                for s in same_center_strong
+            }
+            if len(unique_ids) == 1 and "" not in unique_ids:
+                unused = [s for s in same_center_strong if (s[1]["row_number"], date_key) not in seen_excel_rows]
+                chosen = unused[0] if unused else same_center_strong[0]
+                best_score, best_emp, best_reason, best_same_center = chosen
+                same_center_strong = [chosen]
+
         if is_dup_pdf:
             rec.matching_status = MatchingStatus.DUPLICATE_PDF
         elif not best_same_center and best_emp["center_name"].strip() and pdf_center and rec.matched_excel_row is None:
