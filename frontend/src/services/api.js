@@ -84,6 +84,37 @@ export async function matchJsonRecords(payload) {
   return data;
 }
 
+const LOCAL_AGENT_URL = 'http://127.0.0.1:8765';
+
+export async function checkLocalOcrAgent() {
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1200);
+    const resp = await fetch(`${LOCAL_AGENT_URL}/health`, { signal: controller.signal });
+    clearTimeout(timer);
+    if (!resp.ok) return null;
+    return await resp.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function scanPdfsWithLocalAgent(files) {
+  const formData = new FormData();
+  for (const f of files) {
+    formData.append('files', f);
+  }
+  const resp = await fetch(`${LOCAL_AGENT_URL}/scan`, {
+    method: 'POST',
+    body: formData,
+  });
+  if (!resp.ok) {
+    const text = await resp.text();
+    throw new Error(text || `Local OCR Agent error (${resp.status})`);
+  }
+  return await resp.json();
+}
+
 /**
  * Subscribe to processing status via SSE (/process/stream/{jobId}),
  * automatically falling back to polling if EventSource is unavailable or blocked.
