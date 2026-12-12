@@ -1,5 +1,7 @@
 import datetime
 import shutil
+import xml.etree.ElementTree as ET
+import zipfile
 from copy import copy
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
@@ -64,6 +66,70 @@ def _copy_row_style(ws, src_row: int, dst_row: int) -> None:
             dst_cell.number_format = src_cell.number_format
 
 
+_XL_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+ET.register_namespace("", _XL_NS)
+
+
+def snapshot_formula_cached_values(xlsx_path: Path) -> Dict[str, Dict[str, Tuple[str, Optional[str]]]]:
+    """Capture cached <v> values (and cell 't' type) for all formula cells in an .xlsx archive."""
+    cache: Dict[str, Dict[str, Tuple[str, Optional[str]]]] = {}
+    try:
+        with zipfile.ZipFile(xlsx_path, "r") as zf:
+            for name in zf.namelist():
+                if not (name.startswith("xl/worksheets/sheet") and name.endswith(".xml")):
+                    continue
+                root = ET.fromstring(zf.read(name))
+                sheet_map: Dict[str, Tuple[str, Optional[str]]] = {}
+                for c in root.iter(f"{{{_XL_NS}}}c"):
+                    f_el = c.find(f"{{{_XL_NS}}}f")
+                    v_el = c.find(f"{{{_XL_NS}}}v")
+                    coord = c.attrib.get("r")
+                    if f_el is not None and v_el is not None and v_el.text is not None and coord:
+                        sheet_map[coord] = (v_el.text, c.attrib.get("t"))
+                if sheet_map:
+                    cache[name] = sheet_map
+    except Exception:
+        pass
+    return cache
+
+
+def restore_formula_cached_values(
+    xlsx_path: Path,
+    cache: Dict[str, Dict[str, Tuple[str, Optional[str]]]],
+) -> None:
+    """Re-inject cached <v> values into formula cells after openpyxl.save() strips them."""
+    if not cache:
+        return
+    try:
+        tmp_path = xlsx_path.with_suffix(".tmp.xlsx")
+        with zipfile.ZipFile(xlsx_path, "r") as zin, zipfile.ZipFile(tmp_path, "w", zipfile.ZIP_DEFLATED) as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+                sheet_map = cache.get(item.filename)
+                if sheet_map:
+                    root = ET.fromstring(data)
+                    modified = False
+                    for c in root.iter(f"{{{_XL_NS}}}c"):
+                        coord = c.attrib.get("r")
+                        if not coord or coord not in sheet_map:
+                            continue
+                        f_el = c.find(f"{{{_XL_NS}}}f")
+                        v_el = c.find(f"{{{_XL_NS}}}v")
+                        if f_el is not None and v_el is None:
+                            val_text, orig_t = sheet_map[coord]
+                            if orig_t:
+                                c.set("t", orig_t)
+                            new_v = ET.SubElement(c, f"{{{_XL_NS}}}v")
+                            new_v.text = val_text
+                            modified = True
+                    if modified:
+                        data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+                zout.writestr(item, data)
+        shutil.move(str(tmp_path), str(xlsx_path))
+    except Exception:
+        pass
+
+
 def generate_updated_excel(
     source_excel_path: Path,
     excel_data: ExcelWorkbookData,
@@ -88,6 +154,7 @@ def generate_updated_excel(
 
     # Copy original to output path first so everything is preserved
     shutil.copy2(source_excel_path, output_path)
+    formula_cache = snapshot_formula_cached_values(source_excel_path)
 
     wb = openpyxl.load_workbook(output_path)
     ws = wb[excel_data.primary_sheet]
@@ -312,6 +379,8 @@ def generate_updated_excel(
 
     wb.save(output_path)
     wb.close()
+
+    restore_formula_cached_values(output_path, formula_cache)
 
     # Validate output workbook
     check_wb = openpyxl.load_workbook(output_path, read_only=True)

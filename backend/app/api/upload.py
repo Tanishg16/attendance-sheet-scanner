@@ -18,6 +18,7 @@ from app.services.db_service import (
 )
 from app.services.excel_reader import ExcelWorkbookData, read_master_excel
 from app.services.excel_reader import ExcelWorkbookData, read_master_excel, read_workbook_view
+from app.services.excel_writer import restore_formula_cached_values, snapshot_formula_cached_values
 from app.services.job_store import TEMP_DIR, store
 from app.services.pdf_service import get_pdf_page_count
 from app.utils.security import mask_aadhaar, mask_contact
@@ -251,6 +252,7 @@ def update_master_excel_cell(excel_id: str, req: CellUpdateRequest):
     if not path.exists():
         raise HTTPException(status_code=404, detail="Excel file missing on disk.")
 
+    formula_cache = snapshot_formula_cached_values(path)
     wb = openpyxl.load_workbook(path)
     ws = wb[meta["primary_sheet"]]
     target_sheet = req.sheet_name if req.sheet_name and req.sheet_name in wb.sheetnames else meta["primary_sheet"]
@@ -258,6 +260,7 @@ def update_master_excel_cell(excel_id: str, req: CellUpdateRequest):
     ws.cell(req.row_number, req.col_index + 1, value=req.value if req.value != "" else None)
     wb.save(path)
     wb.close()
+    restore_formula_cached_values(path, formula_cache)
 
     excel_data = read_master_excel(path)
     save_workbook_to_db(excel_id, meta["filename"], path, excel_data)

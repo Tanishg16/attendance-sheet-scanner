@@ -1,3 +1,5 @@
+import os
+from pathlib import Path
 from threading import Lock
 from typing import List, Tuple
 import cv2
@@ -6,15 +8,21 @@ from rapidocr_onnxruntime import RapidOCR
 
 _ocr_instance = None
 _ocr_lock = Lock()
+_DEFAULT_EN_REC_MODEL = Path(__file__).resolve().parents[2] / "models" / "en_PP-OCRv3_rec_infer.onnx"
 
 
 def get_ocr_engine() -> RapidOCR:
-    """Return a singleton RapidOCR (ONNX-based PaddleOCR) instance."""
+    """Return a singleton RapidOCR instance (preferring lightweight English-only rec model if present)."""
     global _ocr_instance
     if _ocr_instance is None:
         with _ocr_lock:
             if _ocr_instance is None:
-                _ocr_instance = RapidOCR()
+                custom_rec = os.getenv("RAPIDOCR_REC_MODEL_PATH", "").strip()
+                rec_path = Path(custom_rec) if custom_rec else _DEFAULT_EN_REC_MODEL
+                if rec_path.is_file():
+                    _ocr_instance = RapidOCR(rec_model_path=str(rec_path))
+                else:
+                    _ocr_instance = RapidOCR()
     return _ocr_instance
 
 
