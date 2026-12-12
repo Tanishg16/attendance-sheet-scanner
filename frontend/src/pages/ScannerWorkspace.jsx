@@ -40,6 +40,17 @@ const DEFAULT_OCR_MODELS = [
   },
 ];
 
+function formatApiError(err, fallback) {
+  const detail = err?.response?.data?.detail;
+  if (!detail) return fallback;
+  if (typeof detail === 'string') return detail;
+  if (Array.isArray(detail)) {
+    return detail.map((d) => (typeof d === 'string' ? d : d?.msg || JSON.stringify(d))).join('; ');
+  }
+  if (typeof detail === 'object') return detail.msg || JSON.stringify(detail);
+  return String(detail);
+}
+
 export default function ScannerWorkspace({ dark = true, viewMode = 'split', onViewModeChange }) {
   // Excel state (Left panel)
   const [savedExcels, setSavedExcels] = useState([]);
@@ -419,11 +430,16 @@ export default function ScannerWorkspace({ dark = true, viewMode = 'split', onVi
                           setSavingColMap(true);
                           setExcelError('');
                           try {
-                            const updated = await updateMasterExcelColumnMapping(excelData.excel_id, colDraft);
+                            const cleanDraft = Object.fromEntries(
+                              Object.entries(colDraft || {}).filter(
+                                ([, v]) => Number.isInteger(Number(v)) && Number(v) >= 1,
+                              ).map(([k, v]) => [k, Number(v)]),
+                            );
+                            const updated = await updateMasterExcelColumnMapping(excelData.excel_id, cleanDraft);
                             setExcelData(updated);
                             setShowColMapper(false);
                           } catch (err) {
-                            setExcelError(err.response?.data?.detail || 'Failed to update column mapping.');
+                            setExcelError(formatApiError(err, 'Failed to update column mapping.'));
                           } finally {
                             setSavingColMap(false);
                           }

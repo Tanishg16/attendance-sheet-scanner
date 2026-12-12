@@ -158,7 +158,7 @@ def select_saved_master_excel(excel_id: str):
 
 
 class ColumnMappingRequest(BaseModel):
-    column_mapping: Dict[str, int]
+    column_mapping: Dict[str, Optional[int]]
 
 
 @router.patch("/master-excel/{excel_id}/column-mapping", response_model=ExcelUploadResponse)
@@ -174,7 +174,7 @@ def update_master_excel_column_mapping(excel_id: str, req: ColumnMappingRequest)
     allowed_keys = {"employee_name", "contact_number", "aadhaar_number", "center_name", "state", "city"}
     clean_mapping = {
         k: int(v) for k, v in req.column_mapping.items()
-        if k in allowed_keys and int(v) >= 1
+        if k in allowed_keys and v is not None and int(v) >= 1
     }
     excel_data = read_master_excel(path, custom_mapping=clean_mapping)
     save_workbook_to_db(excel_id, meta["filename"], path, excel_data)
@@ -272,7 +272,7 @@ def update_master_excel_cell(excel_id: str, req: CellUpdateRequest):
 
 
 class ColumnMappingRequest(BaseModel):
-    column_mapping: Dict[str, int]
+    column_mapping: Dict[str, Optional[int]]
 
 
 @router.patch("/master-excel/{excel_id}/column-mapping", response_model=ExcelUploadResponse)
@@ -288,7 +288,7 @@ def update_master_excel_column_mapping(excel_id: str, req: ColumnMappingRequest)
     allowed_keys = {"employee_name", "contact_number", "aadhaar_number", "center_name", "state", "city"}
     clean_mapping = {
         k: int(v) for k, v in req.column_mapping.items()
-        if k in allowed_keys and int(v) >= 1
+        if k in allowed_keys and v is not None and int(v) >= 1
     }
     excel_data = read_master_excel(path, custom_mapping=clean_mapping)
     save_workbook_to_db(excel_id, meta["filename"], path, excel_data)
