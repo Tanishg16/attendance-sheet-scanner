@@ -209,7 +209,7 @@ def match_records_against_excel(
 
         if is_dup_pdf:
             rec.matching_status = MatchingStatus.DUPLICATE_PDF
-        elif not best_same_center and rec.matched_excel_row is None:
+        elif not best_same_center and best_emp["center_name"].strip() and pdf_center and rec.matched_excel_row is None:
             rec.matching_status = MatchingStatus.CENTER_MISMATCH
             rec.notes.append(f"Matched employee belongs to center '{best_emp['center_name']}', not '{rec.center_name}'")
         elif len(same_center_strong) > 1 and rec.matched_excel_row is None:

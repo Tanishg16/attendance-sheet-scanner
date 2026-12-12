@@ -123,7 +123,7 @@ class ExcelWorkbookData:
 
 def read_master_excel(filepath: Path, custom_mapping: Optional[Dict[str, int]] = None) -> ExcelWorkbookData:
     """Read and normalize the Master Excel workbook without modifying it."""
-    wb = openpyxl.load_workbook(filepath, data_only=True, read_only=True)
+    wb = openpyxl.load_workbook(filepath, data_only=True)
     sheet_names = list(wb.sheetnames)
 
     primary_sheet = None
@@ -242,6 +242,17 @@ def read_master_excel(filepath: Path, custom_mapping: Optional[Dict[str, int]] =
     rep_col = col_map.get("representative")
     emp_id_col = col_map.get("employee_id")
 
+    # Resolve vertically merged cells (e.g., State, City, Center Name, Representative)
+    merged_val_map: Dict[Tuple[int, int], Any] = {}
+    for rng in ws.merged_cells.ranges:
+        top_val = ws.cell(rng.min_row, rng.min_col).value
+        if top_val is None:
+            continue
+        for rr in range(rng.min_row, rng.max_row + 1):
+            for cc in range(rng.min_col, rng.max_col + 1):
+                if (rr, cc) != (rng.min_row, rng.min_col):
+                    merged_val_map[(rr, cc)] = top_val
+
     for r_idx, row in enumerate(ws.iter_rows(min_row=header_row + 1, values_only=True), start=header_row + 1):
         # Check if this is a grand total row
         first_cell = str(row[0] or "").upper() if row else ""
@@ -250,9 +261,11 @@ def read_master_excel(filepath: Path, custom_mapping: Optional[Dict[str, int]] =
             continue
 
         def _get(col_1based: Optional[int]) -> str:
-            if col_1based is None or col_1based - 1 >= len(row):
+            if col_1based is None:
                 return ""
-            v = row[col_1based - 1]
+            v = row[col_1based - 1] if col_1based - 1 < len(row) else None
+            if v is None:
+                v = merged_val_map.get((r_idx, col_1based))
             if v is None:
                 return ""
             if isinstance(v, float) and v.is_integer():
