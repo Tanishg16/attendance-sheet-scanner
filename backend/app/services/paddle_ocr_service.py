@@ -86,7 +86,7 @@ def _run_rec_or_det(engine: RapidOCR, img: np.ndarray) -> Tuple[str, float]:
         if texts:
             return " ".join(texts), min(scores)
 
-    det_res, _ = engine(img)
+    det_res, _ = engine(img, use_det=True, use_cls=False, use_rec=True)
     if not det_res:
         return "", 0.0
     texts = [item[1].strip() for item in det_res if item[1].strip()]
@@ -99,7 +99,7 @@ def _run_rec_or_det(engine: RapidOCR, img: np.ndarray) -> Tuple[str, float]:
 def ocr_full_region(img: np.ndarray) -> List[Tuple[str, float, List[List[float]]]]:
     """Run full detection + recognition on an image region (e.g., page header)."""
     engine = get_ocr_engine()
-    result, _ = engine(img)
+    result, _ = engine(img, use_det=True, use_cls=False, use_rec=True)
     if not result:
         return []
     return [(item[1], float(item[2]), item[0]) for item in result]

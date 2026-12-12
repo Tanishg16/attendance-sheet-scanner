@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import * as pdfjsLib from 'pdfjs-dist';
-import { Layers, Sparkles } from 'lucide-react';
+import { Layers, Loader2, Sparkles } from 'lucide-react';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
@@ -26,6 +26,17 @@ export default function ScannedPdfViewer({
   const [numPages, setNumPages] = useState(totalPages || 1);
   const [glitterOn, setGlitterOn] = useState(true);
   const [scrollAll, setScrollAll] = useState(true);
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    if (!isScanning) {
+      setElapsedSec(0);
+      return;
+    }
+    setElapsedSec(0);
+    const id = setInterval(() => setElapsedSec((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [isScanning]);
 
   const selectedFile = files[activeFileIndex] || files[0];
   const localScanPage = Math.max(1, currentPage - activeFilePageOffset);
@@ -138,18 +149,63 @@ export default function ScannedPdfViewer({
   return (
     <div className="space-y-3">
       {isScanning ? (
-        <div>
-          <div className="mb-1.5 flex items-center justify-between text-xs">
-            <span className={dark ? 'text-slate-300' : 'text-slate-700'}>
-              {statusMessage || `Scanning page ${activePage}/${numPages} with PaddleOCR...`}
-            </span>
-            <span className="font-semibold text-cyan-400">{progressPercent}%</span>
+        <div
+          className={`rounded-xl border p-3 ${
+            dark
+              ? 'border-cyan-500/30 bg-slate-900/80 shadow-inner shadow-cyan-950/30'
+              : 'border-cyan-200 bg-cyan-50/60'
+          }`}
+        >
+          <div className="mb-2 flex items-center justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-2">
+              <Loader2 className="h-4 w-4 shrink-0 animate-spin text-cyan-400" />
+              <span className={`truncate text-xs font-medium ${dark ? 'text-slate-200' : 'text-slate-800'}`}>
+                {statusMessage || `Scanning page ${activePage}/${numPages}...`}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <span
+                className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                  dark ? 'bg-slate-800 text-slate-400' : 'bg-white text-slate-500'
+                }`}
+              >
+                {elapsedSec}s
+              </span>
+              <span className="rounded-full bg-cyan-500/15 px-2 py-0.5 text-xs font-bold text-cyan-400">
+                {progressPercent}%
+              </span>
+            </div>
           </div>
-          <div className={`h-2 w-full overflow-hidden rounded-full ${dark ? 'bg-slate-800' : 'bg-slate-200'}`}>
+          <div className={`relative h-2.5 w-full overflow-hidden rounded-full ${dark ? 'bg-slate-800' : 'bg-slate-200'}`}>
             <div
-              className="h-full bg-gradient-to-r from-blue-500 via-cyan-400 to-emerald-400 transition-all duration-300"
+              className="h-full rounded-full bg-gradient-to-r from-blue-500 via-cyan-400 to-emerald-400 transition-all duration-300"
               style={{ width: `${Math.max(5, progressPercent)}%` }}
             />
+          </div>
+          <div className="mt-2 flex items-center justify-between text-[10px]">
+            {[
+              { label: 'PDF & Grid', min: 5 },
+              { label: 'Text & OCR', min: 19 },
+              { label: 'Handwriting', min: 23 },
+              { label: 'Excel Match', min: 80 },
+            ].map((step) => {
+              const active = progressPercent >= step.min;
+              return (
+                <span
+                  key={step.label}
+                  className={`font-medium transition-colors ${
+                    active
+                      ? 'text-cyan-400'
+                      : dark
+                      ? 'text-slate-500'
+                      : 'text-slate-400'
+                  }`}
+                >
+                  {active ? '● ' : '○ '}
+                  {step.label}
+                </span>
+              );
+            })}
           </div>
         </div>
       ) : (

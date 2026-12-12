@@ -26,6 +26,7 @@ export default function ExcelSheetViewer({
   isCompleted = false,
   refreshTrigger = 0,
   onCellUpdate,
+  onExpandedChange,
 }) {
   const [workbookView, setWorkbookView] = useState(null);
   const [viewLoading, setViewLoading] = useState(false);
@@ -76,6 +77,10 @@ export default function ExcelSheetViewer({
       editInputRef.current.select();
     }
   }, [editingCell]);
+
+  useEffect(() => {
+    if (onExpandedChange) onExpandedChange(expanded);
+  }, [expanded, onExpandedChange]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -288,7 +293,7 @@ export default function ExcelSheetViewer({
         tabIndex={0}
         onKeyDown={handleGridKeyDown}
         className={`relative overflow-auto bg-white outline-none ${
-          isModal ? 'flex-1' : 'max-h-[340px]'
+          isModal ? 'flex-1' : 'h-[calc(100vh-260px)] min-h-[400px]'
         }`}
       >
         {viewLoading && !activeSheet ? (

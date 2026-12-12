@@ -50,8 +50,22 @@ export async function updateMasterExcelCell(excelId, payload) {
   return data;
 }
 
+export async function updateMasterExcelColumnMapping(excelId, columnMapping) {
+  const { data } = await api.patch(`/master-excel/${excelId}/column-mapping`, {
+    column_mapping: columnMapping,
+  });
+  return data;
+}
+
 export async function getOcrModels() {
   const { data } = await api.get('/attendance/ocr-models');
+  return data;
+}
+
+export async function getActivityLogs(hours = 8, level = '') {
+  const { data } = await api.get('/attendance/logs', {
+    params: { hours, ...(level ? { level } : {}) },
+  });
   return data;
 }
 
@@ -63,6 +77,78 @@ export async function startProcessing(payload) {
 export async function getProcessingStatus(jobId) {
   const { data } = await api.get(`/attendance/process/status/${jobId}`);
   return data;
+}
+
+export async function matchJsonRecords(payload) {
+  const { data } = await api.post('/attendance/match-json', payload);
+  return data;
+}
+
+/**
+ * Subscribe to processing status via SSE (/process/stream/{jobId}),
+ * automatically falling back to polling if EventSource is unavailable or blocked.
+ */
+export function subscribeProcessingStatus(jobId, { onUpdate, onError, onExpired }) {
+  let active = true;
+  let timer = null;
+  let source = null;
+  let receivedSseEvent = false;
+
+  const startPolling = () => {
+    const poll = async () => {
+      if (!active) return;
+      try {
+        const res = await getProcessingStatus(jobId);
+        if (!active) return;
+        onUpdate(res);
+        if (res.status === 'completed' || res.status === 'failed') return;
+        timer = setTimeout(poll, 750);
+      } catch (err) {
+        if (!active) return;
+        if (err?.response?.status === 404) {
+          if (onExpired) onExpired();
+          return;
+        }
+        timer = setTimeout(poll, 1500);
+      }
+    };
+    poll();
+  };
+
+  if (typeof EventSource !== 'undefined') {
+    source = new EventSource(`/api/attendance/process/stream/${jobId}`);
+    source.onmessage = (event) => {
+      if (!active) return;
+      receivedSseEvent = true;
+      try {
+        const data = JSON.parse(event.data);
+        onUpdate(data);
+        if (data.status === 'completed' || data.status === 'failed') {
+          source.close();
+        }
+      } catch {
+        // Ignore malformed frame
+      }
+    };
+    source.onerror = () => {
+      if (!active) return;
+      source.close();
+      if (!receivedSseEvent) {
+        // Proxy/network didn't allow SSE — transparently fall back to polling
+        startPolling();
+      } else if (onError) {
+        onError('Lost connection to processing service.');
+      }
+    };
+  } else {
+    startPolling();
+  }
+
+  return () => {
+    active = false;
+    if (source) source.close();
+    if (timer) clearTimeout(timer);
+  };
 }
 
 export async function getJobResults(jobId) {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, Loader2, Circle, AlertTriangle, Sparkles } from 'lucide-react';
-import { getProcessingStatus } from '../services/api';
+import { subscribeProcessingStatus } from '../services/api';
 import LivePdfScanner from '../components/LivePdfScanner';
 
 const STAGES = [
@@ -24,33 +24,30 @@ export default function Processing({ jobId, pdfFiles = [], onComplete, onBack })
   useEffect(() => {
     if (!jobId) return;
     let active = true;
-    let timer = null;
+    let doneTimer = null;
 
-    const poll = async () => {
-      try {
-        const res = await getProcessingStatus(jobId);
+    const unsubscribe = subscribeProcessingStatus(jobId, {
+      onUpdate: (res) => {
         if (!active) return;
         setStatus(res);
         if (res.status === 'completed') {
-          setTimeout(() => {
+          doneTimer = setTimeout(() => {
             if (active) onComplete(jobId);
           }, 700);
-          return;
         }
-        if (res.status === 'failed') {
-          return;
-        }
-        timer = setTimeout(poll, 750);
-      } catch (err) {
-        if (!active) return;
-        setPollError(err.response?.data?.detail || 'Lost connection to processing service.');
-      }
-    };
+      },
+      onExpired: () => {
+        if (active) setPollError('Processing job expired or server restarted.');
+      },
+      onError: (msg) => {
+        if (active) setPollError(msg);
+      },
+    });
 
-    poll();
     return () => {
       active = false;
-      if (timer) clearTimeout(timer);
+      if (doneTimer) clearTimeout(doneTimer);
+      unsubscribe();
     };
   }, [jobId, onComplete]);
 

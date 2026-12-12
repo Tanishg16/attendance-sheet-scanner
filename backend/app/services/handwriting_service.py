@@ -150,8 +150,9 @@ def recognize_handwritten_time(crop: np.ndarray, default_period: str = "") -> Tu
         else ("", True, "No text detected in time cell")
     )
 
-    # Pass 2: adaptive binarized crop if Pass 1 was empty or ambiguous
-    if is_ambig:
+    # Pass 2: adaptive binarized crop only if Pass 1 failed to yield a valid H:MM time or had low confidence
+    has_valid_hhmm = bool(re.match(r"^\d{1,2}:\d{2}\b", norm_time))
+    if not has_valid_hhmm or conf < 0.80:
         bin_prep = _preprocess_handwriting_binarized(crop)
         bin_raw, bin_conf = _run_rec_or_det(engine, bin_prep)
         if bin_raw:

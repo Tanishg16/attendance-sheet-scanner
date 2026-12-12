@@ -1,6 +1,8 @@
 import json
 import shutil
 import sqlite3
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -66,11 +68,95 @@ def init_db() -> None:
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 UNIQUE(excel_id, row_number, date_header)
             );
+
+            CREATE TABLE IF NOT EXISTS activity_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at REAL NOT NULL,
+                level TEXT NOT NULL DEFAULT 'info',
+                source TEXT NOT NULL DEFAULT 'system',
+                job_id TEXT DEFAULT '',
+                message TEXT NOT NULL,
+                details TEXT DEFAULT ''
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_activity_logs_created
+            ON activity_logs(created_at);
             """
         )
         conn.commit()
     finally:
         conn.close()
+
+
+def log_activity(
+    level: str,
+    source: str,
+    message: str,
+    job_id: str = "",
+    details: str = "",
+) -> None:
+    """Persist a lightweight activity log entry and prune logs older than 12 hours."""
+    try:
+        now = time.time()
+        cutoff = now - 12 * 3600
+        conn = _get_conn()
+        try:
+            conn.execute(
+                "INSERT INTO activity_logs (created_at, level, source, job_id, message, details) VALUES (?, ?, ?, ?, ?, ?)",
+                (now, level.lower(), source, job_id or "", message, details or ""),
+            )
+            conn.execute("DELETE FROM activity_logs WHERE created_at < ?", (cutoff,))
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception:
+        # Logging must never interrupt main workflow
+        pass
+
+
+def get_recent_logs(hours: float = 8.0, level: str = "", limit: int = 300) -> List[Dict[str, Any]]:
+    """Return activity logs from the last `hours` hours (newest first)."""
+    cutoff = time.time() - max(0.5, min(hours, 24.0)) * 3600
+    conn = _get_conn()
+    try:
+        if level and level.lower() in ("info", "success", "warning", "error"):
+            rows = conn.execute(
+                """
+                SELECT id, created_at, level, source, job_id, message, details
+                FROM activity_logs
+                WHERE created_at >= ? AND level = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (cutoff, level.lower(), limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, created_at, level, source, job_id, message, details
+                FROM activity_logs
+                WHERE created_at >= ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?
+                """,
+                (cutoff, limit),
+            ).fetchall()
+    finally:
+        conn.close()
+
+    return [
+        {
+            "id": r["id"],
+            "created_at": r["created_at"],
+            "timestamp": datetime.fromtimestamp(r["created_at"]).strftime("%Y-%m-%d %H:%M:%S"),
+            "level": r["level"],
+            "source": r["source"],
+            "job_id": r["job_id"] or "",
+            "message": r["message"],
+            "details": r["details"] or "",
+        }
+        for r in rows
+    ]
 
 
 def delete_workbook_from_db(excel_id: str) -> bool:

@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, ChevronDown, Cpu, Database, Download, FileSpreadsheet, FolderOpen, Play, RefreshCw, AlertCircle, Sparkles, Trash2, Upload } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Cpu, Database, Download, FileSpreadsheet, FolderOpen, Maximize2, Minimize2, PictureInPicture2, Play, RefreshCw, AlertCircle, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import {
   deleteSavedMasterExcel,
   getOcrModels,
-  getProcessingStatus,
   listSavedMasterExcels,
   selectSavedMasterExcel,
   startProcessing,
+  subscribeProcessingStatus,
   uploadAttendancePdfs,
   uploadMasterExcel,
   updateMasterExcelCell,
+  updateMasterExcelColumnMapping,
 } from '../services/api';
 import ScannedPdfViewer from '../components/ScannedPdfViewer';
 import ExcelSheetViewer from '../components/ExcelSheetViewer';
@@ -39,7 +40,7 @@ const DEFAULT_OCR_MODELS = [
   },
 ];
 
-export default function ScannerWorkspace({ dark = true }) {
+export default function ScannerWorkspace({ dark = true, viewMode = 'split', onViewModeChange }) {
   // Excel state (Left panel)
   const [savedExcels, setSavedExcels] = useState([]);
   const [excelData, setExcelData] = useState(null);
@@ -48,6 +49,22 @@ export default function ScannerWorkspace({ dark = true }) {
   const [updatedOnly, setUpdatedOnly] = useState(false);
   const [markValue, setMarkValue] = useState('P');
   const [targetDateCol, setTargetDateCol] = useState('');
+  const [showColMapper, setShowColMapper] = useState(false);
+  const [colDraft, setColDraft] = useState({});
+  const [savingColMap, setSavingColMap] = useState(false);
+  const [excelExpanded, setExcelExpanded] = useState(false);
+  const [pipMinimized, setPipMinimized] = useState(false);
+  const [pipLarge, setPipLarge] = useState(false);
+  const [pipHidden, setPipHidden] = useState(false);
+
+  useEffect(() => {
+    if (excelData?.column_mapping) {
+      setColDraft(excelData.column_mapping);
+      if (!excelData.column_mapping.employee_name || excelData.employee_count === 0) {
+        setShowColMapper(true);
+      }
+    }
+  }, [excelData?.excel_id, excelData?.column_mapping, excelData?.employee_count]);
 
   const refreshSavedExcels = async () => {
     try {
@@ -201,38 +218,21 @@ export default function ScannerWorkspace({ dark = true }) {
 
   useEffect(() => {
     if (!jobId) return;
-    let active = true;
-    let timer = null;
-
-    const poll = async () => {
-      try {
-        const res = await getProcessingStatus(jobId);
-        if (!active) return;
+    return subscribeProcessingStatus(jobId, {
+      onUpdate: (res) => {
         setJobStatus(res);
         if (res.status === 'failed') {
           setPdfError(res.error || res.message || 'Processing failed.');
-          return;
         }
-        if (res.status === 'completed') {
-          return;
-        }
-        timer = setTimeout(poll, 750);
-      } catch (err) {
-        if (!active) return;
-        if (err?.response?.status === 404) {
-          setPdfError('Processing job expired or server restarted. Please scan again.');
-          setJobStatus((prev) => (prev ? { ...prev, status: 'failed' } : null));
-          return;
-        }
-        // Retry on transient poll errors instead of freezing at 23%
-        timer = setTimeout(poll, 1500);
-      }
-    };
-    poll();
-    return () => {
-      active = false;
-      if (timer) clearTimeout(timer);
-    };
+      },
+      onExpired: () => {
+        setPdfError('Processing job expired or server restarted. Please scan again.');
+        setJobStatus((prev) => (prev ? { ...prev, status: 'failed' } : null));
+      },
+      onError: (msg) => {
+        setPdfError(msg);
+      },
+    });
   }, [jobId]);
 
   const isScanning = Boolean(jobStatus && jobStatus.status !== 'completed' && jobStatus.status !== 'failed');
@@ -280,10 +280,11 @@ export default function ScannerWorkspace({ dark = true }) {
         </div>
       )}
 
-      {/* Side-by-Side Split Panels */}
-      <div className="grid gap-5 lg:grid-cols-2">
+      {/* Side-by-Side Split / Full-Screen Panels */}
+      <div className={`grid gap-4 ${viewMode === 'split' ? 'lg:grid-cols-2' : 'grid-cols-1'}`}>
         {/* LEFT PANEL: 1. Master Attendance Excel (Left) */}
-        <div className={`flex flex-col justify-between rounded-xl border p-5 shadow-sm ${panelCls}`}>
+        {viewMode !== 'scanner' && (
+        <div className={`flex flex-col justify-between rounded-xl border p-4 shadow-sm ${panelCls}`}>
           <div>
             <div className="mb-4 flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold">1. Master Attendance Excel (Left)</h2>
@@ -375,6 +376,20 @@ export default function ScannerWorkspace({ dark = true }) {
                       <Download className="h-3 w-3" />
                       Download Excel
                     </a>
+                    <button
+                      type="button"
+                      onClick={() => setShowColMapper((v) => !v)}
+                      className={`rounded border px-2 py-1 text-[11px] font-medium ${
+                        !excelData.column_mapping?.employee_name
+                          ? 'border-amber-500/70 bg-amber-500/15 text-amber-300'
+                          : dark
+                          ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                          : 'border-slate-300 bg-slate-100 text-slate-700'
+                      }`}
+                      title="Declare which Excel columns hold Name, Contact, Aadhaar, Center, State, City"
+                    >
+                      {showColMapper ? 'Hide Columns' : 'Map Columns'}
+                    </button>
                     <label
                       className={`cursor-pointer rounded border px-2 py-1 text-[11px] font-medium ${
                         dark ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700' : 'border-slate-300 bg-slate-100'
@@ -386,6 +401,82 @@ export default function ScannerWorkspace({ dark = true }) {
                   </div>
                 </div>
 
+                {showColMapper && Array.isArray(excelData.preview_headers) && excelData.preview_headers.length > 0 && (
+                  <div
+                    className={`mb-2 rounded-lg border p-2.5 text-[11px] ${
+                      dark ? 'border-slate-700 bg-slate-900/90 text-slate-200' : 'border-slate-300 bg-slate-50 text-slate-800'
+                    }`}
+                  >
+                    <div className="mb-2 flex items-center justify-between">
+                      <span className="font-semibold">
+                        Declare Excel Columns (Auto-detected, override if needed)
+                      </span>
+                      <button
+                        type="button"
+                        disabled={savingColMap}
+                        onClick={async () => {
+                          if (!excelData?.excel_id) return;
+                          setSavingColMap(true);
+                          setExcelError('');
+                          try {
+                            const updated = await updateMasterExcelColumnMapping(excelData.excel_id, colDraft);
+                            setExcelData(updated);
+                            setShowColMapper(false);
+                          } catch (err) {
+                            setExcelError(err.response?.data?.detail || 'Failed to update column mapping.');
+                          } finally {
+                            setSavingColMap(false);
+                          }
+                        }}
+                        className="rounded bg-indigo-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
+                      >
+                        {savingColMap ? 'Applying...' : 'Apply Mapping'}
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {[
+                        { key: 'employee_name', label: 'Staff Name *' },
+                        { key: 'contact_number', label: 'Contact / Mobile' },
+                        { key: 'aadhaar_number', label: 'Aadhaar Number' },
+                        { key: 'center_name', label: 'Center Name' },
+                        { key: 'state', label: 'State' },
+                        { key: 'city', label: 'City' },
+                      ].map(({ key, label }) => (
+                        <label key={key} className="flex flex-col gap-1">
+                          <span className={subText}>{label}</span>
+                          <select
+                            value={colDraft[key] || ''}
+                            onChange={(e) => {
+                              const val = e.target.value ? Number(e.target.value) : undefined;
+                              setColDraft((prev) => {
+                                const next = { ...prev };
+                                if (val) next[key] = val;
+                                else delete next[key];
+                                return next;
+                              });
+                            }}
+                            className={`rounded border px-1.5 py-1 text-[11px] ${
+                              dark ? 'border-slate-700 bg-slate-800 text-slate-100' : 'border-slate-300 bg-white text-slate-900'
+                            }`}
+                          >
+                            <option value="">-- Auto / None --</option>
+                            {excelData.preview_headers.map((hdr, idx) => {
+                              const colNum = idx + 1;
+                              const colLetter = String.fromCharCode(65 + (idx % 26));
+                              const prefix = idx >= 26 ? String.fromCharCode(64 + Math.floor(idx / 26)) + colLetter : colLetter;
+                              return (
+                                <option key={colNum} value={colNum}>
+                                  {prefix}: {hdr || `Column ${colNum}`}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
                 {/* Authentic Excel Sheet Viewer */}
                 <ExcelSheetViewer
                   excelData={excelData}
@@ -393,6 +484,7 @@ export default function ScannerWorkspace({ dark = true }) {
                   updatedOnly={updatedOnly}
                   isCompleted={isCompleted}
                   refreshTrigger={latestExport?.filename || jobStatus?.status || ''}
+                  onExpandedChange={setExcelExpanded}
                   onCellUpdate={async (rowNumber, colIndex, nextVal, sheetName) => {
                     if (!excelData?.excel_id) return;
                     const updated = await updateMasterExcelCell(excelData.excel_id, {
@@ -448,9 +540,11 @@ export default function ScannerWorkspace({ dark = true }) {
             </div>
           </div>
         </div>
+        )}
 
         {/* RIGHT PANEL: 2. Filled Attendance PDF / Photo (Right) */}
-        <div className={`flex flex-col justify-between rounded-xl border p-5 shadow-sm ${panelCls}`}>
+        {viewMode !== 'excel' && (
+        <div className={`flex flex-col justify-between rounded-xl border p-4 shadow-sm ${panelCls}`}>
           <div>
             <div className="mb-4 flex items-center justify-between gap-2">
               <h2 className="text-sm font-semibold">2. Filled Attendance PDF / Photo (Right)</h2>
@@ -701,6 +795,7 @@ export default function ScannerWorkspace({ dark = true }) {
             </button>
           </div>
         </div>
+        )}
       </div>
 
       {/* Verification & Excel Download Table */}
@@ -724,6 +819,91 @@ export default function ScannerWorkspace({ dark = true }) {
             }
           }}
         />
+      )}
+
+      {/* Picture-in-Picture (PiP) Scanner Overlay when Excel is Full Sheet or Full Excel mode */}
+      {(excelExpanded || viewMode === 'excel') && pdfFiles.length > 0 && (
+        pipHidden ? (
+          <button
+            type="button"
+            onClick={() => {
+              setPipHidden(false);
+              setPipMinimized(false);
+            }}
+            className="fixed bottom-4 right-4 z-[60] inline-flex items-center gap-2 rounded-full border border-cyan-500/50 bg-[#0f172a]/95 px-3.5 py-2 text-xs font-semibold text-cyan-300 shadow-2xl backdrop-blur-md hover:bg-slate-800"
+          >
+            <PictureInPicture2 className="h-4 w-4" />
+            Show Scanner PiP {isScanning ? `(${jobStatus?.progress_percent || 0}%)` : ''}
+          </button>
+        ) : (
+          <div
+            className={`fixed bottom-4 right-4 z-[60] flex flex-col overflow-hidden rounded-xl border shadow-2xl backdrop-blur-md transition-all ${
+              pipMinimized
+                ? 'w-72'
+                : pipLarge
+                ? 'w-[540px] max-w-[92vw]'
+                : 'w-[370px] max-w-[90vw]'
+            } ${dark ? 'border-slate-700 bg-[#0f172a]/95 text-slate-100' : 'border-slate-300 bg-white/95 text-slate-900'}`}
+          >
+            <div
+              className={`flex items-center justify-between gap-2 border-b px-3 py-2 text-xs ${
+                dark ? 'border-slate-800 bg-slate-900/90' : 'border-slate-200 bg-slate-100'
+              }`}
+            >
+              <div className="flex min-w-0 items-center gap-1.5 font-semibold">
+                <PictureInPicture2 className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
+                <span className="truncate">
+                  Scanner PiP {isScanning ? `• ${jobStatus?.progress_percent || 0}%` : isCompleted ? `• ${jobResults?.records?.length || 0} scanned` : ''}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {!pipMinimized && (
+                  <button
+                    type="button"
+                    onClick={() => setPipLarge((v) => !v)}
+                    title={pipLarge ? 'Compact size' : 'Larger PiP'}
+                    className="rounded p-1 hover:bg-slate-700/50"
+                  >
+                    {pipLarge ? <Minimize2 className="h-3.5 w-3.5" /> : <Maximize2 className="h-3.5 w-3.5" />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPipMinimized((v) => !v)}
+                  title={pipMinimized ? 'Expand PiP' : 'Minimize PiP'}
+                  className="rounded px-1.5 py-0.5 text-[11px] font-bold hover:bg-slate-700/50"
+                >
+                  {pipMinimized ? '▲' : '▼'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPipHidden(true)}
+                  title="Hide PiP"
+                  className="rounded p-1 hover:bg-rose-500/20 hover:text-rose-400"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {!pipMinimized && (
+              <div className={`overflow-y-auto p-2.5 ${pipLarge ? 'max-h-[70vh]' : 'max-h-[48vh]'}`}>
+                <ScannedPdfViewer
+                  files={pdfFiles}
+                  activeFileIndex={effectivePdfIndex}
+                  activeFilePageOffset={activePageOffset}
+                  currentPage={jobStatus?.current_page || 1}
+                  totalPages={jobStatus?.total_pages || 1}
+                  isScanning={isScanning}
+                  progressPercent={jobStatus?.progress_percent || 0}
+                  statusMessage={jobStatus?.message || ''}
+                  records={jobResults?.records || []}
+                  dark={dark}
+                />
+              </div>
+            )}
+          </div>
+        )
       )}
     </div>
   );

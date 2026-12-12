@@ -1,8 +1,7 @@
 import shutil
 import uuid
 from pathlib import Path
-from typing import List
-from typing import List, Optional
+from typing import Dict, List, Optional
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
@@ -14,6 +13,7 @@ from app.services.db_service import (
     delete_workbook_from_db,
     get_workbook_meta_from_db,
     list_workbooks_from_db,
+    log_activity,
     save_workbook_to_db,
 )
 from app.services.excel_reader import ExcelWorkbookData, read_master_excel
@@ -64,6 +64,7 @@ async def upload_attendance_pdfs(files: List[UploadFile] = File(...)):
     with store.lock:
         store.batches[batch_id] = batch_meta
 
+    log_activity("info", "upload", f"Uploaded {len(uploaded_infos)} PDF(s)", details=f"batch={batch_id}")
     return PdfUploadResponse(batch_id=batch_id, files=uploaded_infos)
 
 
@@ -112,6 +113,12 @@ async def upload_master_excel(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail=f"Failed to read Excel workbook: {exc}")
 
     save_workbook_to_db(excel_id, filename, dest, excel_data)
+    log_activity(
+        "info",
+        "excel",
+        f"Uploaded Excel '{filename}' ({len(excel_data.employees)} staff, {len(excel_data.date_columns)} dates)",
+        details=f"excel_id={excel_id}",
+    )
 
     with store.lock:
         store.excels[excel_id] = {
@@ -147,6 +154,44 @@ def select_saved_master_excel(excel_id: str):
             "data": excel_data,
         }
 
+    return _build_excel_response(excel_id, meta["filename"], excel_data)
+
+
+class ColumnMappingRequest(BaseModel):
+    column_mapping: Dict[str, int]
+
+
+@router.patch("/master-excel/{excel_id}/column-mapping", response_model=ExcelUploadResponse)
+def update_master_excel_column_mapping(excel_id: str, req: ColumnMappingRequest):
+    """Apply user-declared column indices (1-based) for name, contact, aadhaar, center, state, city."""
+    meta = get_workbook_meta_from_db(excel_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Master Excel not found.")
+    path = Path(meta["stored_path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Excel file missing on disk.")
+
+    allowed_keys = {"employee_name", "contact_number", "aadhaar_number", "center_name", "state", "city"}
+    clean_mapping = {
+        k: int(v) for k, v in req.column_mapping.items()
+        if k in allowed_keys and int(v) >= 1
+    }
+    excel_data = read_master_excel(path, custom_mapping=clean_mapping)
+    save_workbook_to_db(excel_id, meta["filename"], path, excel_data)
+    log_activity(
+        "info",
+        "excel",
+        f"Updated column mapping for '{meta['filename']}' ({len(excel_data.employees)} staff)",
+        details=json.dumps(clean_mapping) if "json" in globals() else str(clean_mapping),
+    )
+    with store.lock:
+        store.excels[excel_id] = {
+            "excel_id": excel_id,
+            "filename": meta["filename"],
+            "path": path,
+            "data": excel_data,
+            "custom_mapping": clean_mapping,
+        }
     return _build_excel_response(excel_id, meta["filename"], excel_data)
 
 
@@ -222,6 +267,44 @@ def update_master_excel_cell(excel_id: str, req: CellUpdateRequest):
             "filename": meta["filename"],
             "path": path,
             "data": excel_data,
+        }
+    return _build_excel_response(excel_id, meta["filename"], excel_data)
+
+
+class ColumnMappingRequest(BaseModel):
+    column_mapping: Dict[str, int]
+
+
+@router.patch("/master-excel/{excel_id}/column-mapping", response_model=ExcelUploadResponse)
+def update_master_excel_column_mapping(excel_id: str, req: ColumnMappingRequest):
+    """Apply user-declared column indices (1-based) for name, contact, aadhaar, center, state, city."""
+    meta = get_workbook_meta_from_db(excel_id)
+    if not meta:
+        raise HTTPException(status_code=404, detail="Master Excel not found.")
+    path = Path(meta["stored_path"])
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="Excel file missing on disk.")
+
+    allowed_keys = {"employee_name", "contact_number", "aadhaar_number", "center_name", "state", "city"}
+    clean_mapping = {
+        k: int(v) for k, v in req.column_mapping.items()
+        if k in allowed_keys and int(v) >= 1
+    }
+    excel_data = read_master_excel(path, custom_mapping=clean_mapping)
+    save_workbook_to_db(excel_id, meta["filename"], path, excel_data)
+    log_activity(
+        "info",
+        "excel",
+        f"Updated column mapping for '{meta['filename']}' ({len(excel_data.employees)} staff)",
+        details=json.dumps(clean_mapping) if "json" in globals() else str(clean_mapping),
+    )
+    with store.lock:
+        store.excels[excel_id] = {
+            "excel_id": excel_id,
+            "filename": meta["filename"],
+            "path": path,
+            "data": excel_data,
+            "custom_mapping": clean_mapping,
         }
     return _build_excel_response(excel_id, meta["filename"], excel_data)
 

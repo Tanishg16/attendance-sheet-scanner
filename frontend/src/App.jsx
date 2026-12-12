@@ -1,11 +1,24 @@
 import { useState } from 'react';
-import { Moon, QrCode, Sun } from 'lucide-react';
+import {
+  Columns2,
+  FileSpreadsheet,
+  Moon,
+  PanelLeftClose,
+  PanelLeftOpen,
+  QrCode,
+  ScanLine,
+  ScrollText,
+  Sun,
+} from 'lucide-react';
 import ScannerWorkspace from './pages/ScannerWorkspace';
 import MobileScanner from './pages/MobileScanner';
+import LogsPanel from './components/LogsPanel';
 
 export default function App() {
   const [dark, setDark] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [viewMode, setViewMode] = useState('split'); // 'split' | 'excel' | 'scanner'
 
   // Isolated public mobile scanner route (/scan)
   if (window.location.pathname.startsWith('/scan')) {
@@ -24,48 +37,116 @@ export default function App() {
     }
   };
 
+  const navItems = [
+    { id: 'split', label: 'Split View', icon: Columns2 },
+    { id: 'excel', label: 'Full Excel', icon: FileSpreadsheet },
+    { id: 'scanner', label: 'Full Scanner', icon: ScanLine },
+    { id: 'logs', label: 'Logs (8h)', icon: ScrollText },
+  ];
+
   return (
-    <div className={`min-h-screen transition-colors ${dark ? 'bg-[#0b1220] text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
-      <header className={`border-b ${dark ? 'border-slate-800 bg-[#0f172a]' : 'border-slate-200 bg-white'}`}>
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-6 py-4">
-          <div>
-            <h1 className="text-lg font-bold">Eduquity Attendance Scanner</h1>
-            <p className={`text-xs ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
-              Local-First OCR · Scans filled PDF attendance sheets, detects In/Out &amp; Signature, and exports to Master Excel.
-            </p>
+    <div
+      className={`flex min-h-screen transition-colors ${
+        dark ? 'bg-[#0b1220] text-slate-100' : 'bg-slate-50 text-slate-900'
+      }`}
+    >
+      {/* Left Sidebar (replaces top header to maximize vertical workspace) */}
+      <aside
+        className={`sticky top-0 flex h-screen shrink-0 flex-col justify-between border-r transition-all duration-200 ${
+          sidebarOpen ? 'w-56' : 'w-14'
+        } ${dark ? 'border-slate-800 bg-[#0f172a]' : 'border-slate-200 bg-white'}`}
+      >
+        <div className="space-y-4 p-2.5">
+          {/* Brand + Collapse Toggle */}
+          <div className="flex items-center justify-between gap-2 px-1 pt-1">
+            {sidebarOpen && (
+              <div className="min-w-0">
+                <h1 className="truncate text-sm font-bold leading-tight">Eduquity</h1>
+                <p className={`truncate text-[10px] ${dark ? 'text-slate-400' : 'text-slate-500'}`}>
+                  Attendance Scanner
+                </p>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => setSidebarOpen((v) => !v)}
+              title={sidebarOpen ? 'Collapse sidebar' : 'Expand sidebar'}
+              className={`rounded-lg p-1.5 transition ${
+                dark ? 'text-slate-400 hover:bg-slate-800 hover:text-slate-200' : 'text-slate-500 hover:bg-slate-100'
+              }`}
+            >
+              {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
+            </button>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={copyScanLink}
-              title={shareUrl}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                dark
-                  ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25'
-                  : 'border-cyan-600/30 bg-cyan-50 text-cyan-700 hover:bg-cyan-100'
-              }`}
-            >
-              <QrCode className="h-3.5 w-3.5" />
-              {copied ? 'Copied /scan Link!' : 'Mobile Scan Link (/scan)'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setDark((d) => !d)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition ${
-                dark
-                  ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-                  : 'border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200'
-              }`}
-            >
-              {dark ? <Sun className="h-3.5 w-3.5 text-amber-400" /> : <Moon className="h-3.5 w-3.5 text-slate-600" />}
-              Theme
-            </button>
+
+          {/* Workspace View Mode Switcher */}
+          <div className="space-y-1">
+            {sidebarOpen && (
+              <div className={`px-1.5 text-[10px] font-semibold uppercase tracking-wider ${dark ? 'text-slate-500' : 'text-slate-400'}`}>
+                Workspace View
+              </div>
+            )}
+            {navItems.map(({ id, label, icon: Icon }) => {
+              const active = viewMode === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setViewMode(id)}
+                  title={label}
+                  className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+                    active
+                      ? 'bg-indigo-600 text-white shadow-sm'
+                      : dark
+                      ? 'text-slate-300 hover:bg-slate-800'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  } ${sidebarOpen ? '' : 'justify-center px-0'}`}
+                >
+                  <Icon className="h-4 w-4 shrink-0" />
+                  {sidebarOpen && <span className="truncate">{label}</span>}
+                </button>
+              );
+            })}
           </div>
         </div>
-      </header>
 
-      <main className="mx-auto max-w-7xl px-6 py-6">
-        <ScannerWorkspace dark={dark} />
+        {/* Bottom Actions: Mobile Scan Link & Theme */}
+        <div className="space-y-1.5 border-t p-2.5 border-slate-800/60">
+          <button
+            type="button"
+            onClick={copyScanLink}
+            title={shareUrl}
+            className={`flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
+              dark
+                ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25'
+                : 'border-cyan-600/30 bg-cyan-50 text-cyan-700 hover:bg-cyan-100'
+            } ${sidebarOpen ? '' : 'justify-center px-0'}`}
+          >
+            <QrCode className="h-4 w-4 shrink-0" />
+            {sidebarOpen && <span className="truncate">{copied ? 'Copied /scan Link!' : 'Mobile Scan (/scan)'}</span>}
+          </button>
+          <button
+            type="button"
+            onClick={() => setDark((d) => !d)}
+            title="Toggle theme"
+            className={`flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
+              dark
+                ? 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
+                : 'border-slate-200 bg-slate-100 text-slate-700 hover:bg-slate-200'
+            } ${sidebarOpen ? '' : 'justify-center px-0'}`}
+          >
+            {dark ? <Sun className="h-4 w-4 shrink-0 text-amber-400" /> : <Moon className="h-4 w-4 shrink-0 text-slate-600" />}
+            {sidebarOpen && <span className="truncate">{dark ? 'Light Theme' : 'Dark Theme'}</span>}
+          </button>
+        </div>
+      </aside>
+
+      {/* Full-Screen Main Workspace */}
+      <main className="min-w-0 flex-1 p-3 lg:p-4">
+        <div className={viewMode === 'logs' ? 'hidden' : ''}>
+          <ScannerWorkspace dark={dark} viewMode={viewMode} onViewModeChange={setViewMode} />
+        </div>
+        {viewMode === 'logs' && <LogsPanel dark={dark} />}
       </main>
     </div>
   );

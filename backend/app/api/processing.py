@@ -1,10 +1,20 @@
 import os
 import threading
+import time
 import uuid
-from typing import Dict, List
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
 
-from app.schemas.models import OcrModel, ProcessRequest, ProcessingStatusResponse
+from app.schemas.models import (
+    AttendanceRecord,
+    ConfidenceLevel,
+    OcrModel,
+    ProcessRequest,
+    ProcessingStatusResponse,
+)
+from app.services.db_service import get_recent_logs, log_activity
 from app.services.excel_reader import read_master_excel
 from app.services.gemini_ocr_service import (
     extract_rows_from_page_with_gemini,
@@ -19,6 +29,7 @@ from app.services.veryfi_service import (
     extract_rows_from_page_with_veryfi,
     is_veryfi_enabled,
 )
+from app.utils.security import mask_aadhaar, mask_contact, normalize_digits
 
 router = APIRouter(prefix="/api/attendance", tags=["processing"])
 
@@ -85,7 +96,21 @@ def _run_processing_job(job: JobState, req: ProcessRequest):
                     elif req.ocr_model == OcrModel.GEMINI:
                         hdr, recs = extract_rows_from_page_with_gemini(img, page_num, fname, serial, crops_dir, job.job_id)
                     else:
-                        hdr, recs = extract_rows_from_page(img, page_num, fname, serial, crops_dir, job.job_id)
+                        page_span = max(8, int(55 / max(1, total_pages)) - 8)
+
+                        def _on_row_progress(done_rows: int, total_rows: int):
+                            pct = min(70, base_pct + 8 + int((done_rows / max(1, total_rows)) * page_span))
+                            _update_job(
+                                job,
+                                5,
+                                "Recognizing handwritten In/Out Times",
+                                pct,
+                                f"Page {page_num}/{total_pages}: Scanning row {done_rows}/{total_rows} (paddle)...",
+                            )
+
+                        hdr, recs = extract_rows_from_page(
+                            img, page_num, fname, serial, crops_dir, job.job_id, progress_cb=_on_row_progress
+                        )
 
                     if hdr.get("attendance_date"):
                         last_valid_date = hdr["attendance_date"]
@@ -115,7 +140,10 @@ def _run_processing_job(job: JobState, req: ProcessRequest):
             _update_job(job, 7, "Detecting signature presence", 76, "Verified signature ink presence across all extracted rows.")
 
             _update_job(job, 8, "Reading Master Excel", 82, f"Loading Master Excel '{excel_entry['filename']}'...")
-            excel_data = read_master_excel(excel_entry["path"])
+            excel_data = read_master_excel(
+                excel_entry["path"],
+                custom_mapping=excel_entry.get("custom_mapping"),
+            )
             excel_entry["data"] = excel_data
 
             selected_col = req.target_date_column
@@ -179,10 +207,26 @@ def _run_processing_job(job: JobState, req: ProcessRequest):
 
             _update_job(job, 11, "Ready for verification", 100, f"Extracted and matched {len(matched_records)} attendance records.")
             job.status = "completed"
+            matched_cnt = sum(1 for r in matched_records if r.matching_status.value == "matched")
+            log_activity(
+                "success",
+                f"ocr:{req.ocr_model.value}",
+                f"Completed {len(matched_records)} record(s) ({matched_cnt} matched)",
+                job_id=job.job_id,
+                details=f"pages={total_pages}",
+            )
         except Exception as exc:
             job.status = "failed"
             job.error = str(exc)
             job.message = f"Processing failed: {exc}"
+            log_activity("error", f"ocr:{req.ocr_model.value}", f"Processing failed: {exc}", job_id=job.job_id)
+
+
+@router.get("/logs")
+def list_recent_activity_logs(hours: float = 8.0, level: str = "", limit: int = 300):
+    """Return activity logs from the last 7-8 hours (default 8h)."""
+    logs = get_recent_logs(hours=hours, level=level, limit=limit)
+    return {"hours": hours, "count": len(logs), "logs": logs}
 
 
 @router.get("/ocr-models")
@@ -239,6 +283,7 @@ def start_processing(req: ProcessRequest):
 
     t = threading.Thread(target=_run_processing_job, args=(job, req), daemon=True)
     t.start()
+    log_activity("info", f"ocr:{req.ocr_model.value}", "Started attendance scan job", job_id=job_id)
     return job.to_status_response()
 
 
@@ -247,4 +292,148 @@ def get_processing_status(job_id: str):
     job = store.jobs.get(job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Processing job not found.")
+    return job.to_status_response()
+
+
+@router.get("/process/stream/{job_id}")
+def stream_processing_status(job_id: str):
+    """Stream job progress over SSE so the browser does not need to poll repeatedly."""
+    if job_id not in store.jobs:
+        raise HTTPException(status_code=404, detail="Processing job not found.")
+
+    def _event_stream():
+        last_signature = None
+        last_heartbeat = time.monotonic()
+        while True:
+            job = store.jobs.get(job_id)
+            if not job:
+                yield 'event: error\ndata: {"detail":"Processing job not found."}\n\n'
+                break
+            snap = job.to_status_response()
+            sig = (snap.status, snap.stage_index, snap.progress_percent, snap.message, snap.current_page, len(snap.recent_records))
+            now = time.monotonic()
+            if sig != last_signature:
+                last_signature = sig
+                last_heartbeat = now
+                yield f"data: {snap.model_dump_json()}\n\n"
+            elif now - last_heartbeat >= 5.0:
+                last_heartbeat = now
+                yield ": keepalive\n\n"
+
+            if snap.status in ("completed", "failed"):
+                break
+            time.sleep(0.35)
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+class JsonRecordInput(BaseModel):
+    serial_number: int = 1
+    source_file: str = "client-json"
+    page_number: int = 1
+    row_index: int = 1
+    employee_name: str
+    contact_number: str = ""
+    aadhaar_number: str = ""
+    center_name: str = ""
+    state: str = ""
+    city: str = ""
+    attendance_date: str = ""
+    in_time: str = ""
+    out_time: str = ""
+    role: str = ""
+    signature_present: bool = False
+    ocr_confidence: float = 0.9
+
+
+class MatchJsonRequest(BaseModel):
+    excel_id: str
+    batch_id: str = "client_json"
+    target_date_column: Optional[str] = None
+    attendance_mark_value: str = "P"
+    overwrite_existing: bool = False
+    records: List[JsonRecordInput] = Field(default_factory=list)
+
+
+@router.post("/match-json", response_model=ProcessingStatusResponse)
+def match_pre_scanned_json(req: MatchJsonRequest):
+    """Single-shot endpoint: accept pre-scanned JSON records and match against Master Excel immediately."""
+    excel_entry = store.excels.get(req.excel_id)
+    if not excel_entry:
+        raise HTTPException(status_code=404, detail="Uploaded Master Excel not found.")
+
+    excel_data = excel_entry.get("data") or read_master_excel(excel_entry["path"])
+    excel_entry["data"] = excel_data
+
+    job_id = f"job_{uuid.uuid4().hex[:10]}"
+    job = JobState(job_id=job_id, batch_id=req.batch_id, excel_id=req.excel_id)
+    job.status = "processing"
+    job.attendance_mark_value = req.attendance_mark_value
+    job.overwrite_existing = req.overwrite_existing
+
+    built_records: List[AttendanceRecord] = []
+    for idx, item in enumerate(req.records, start=1):
+        rec_id = f"rec_{uuid.uuid4().hex[:10]}"
+        conf = float(item.ocr_confidence or 0.9)
+        conf_level = (
+            ConfidenceLevel.HIGH
+            if conf >= 0.86
+            else (ConfidenceLevel.MEDIUM if conf >= 0.72 else ConfidenceLevel.LOW)
+        )
+        built_records.append(
+            AttendanceRecord(
+                record_id=rec_id,
+                serial_number=item.serial_number or idx,
+                source_file=item.source_file,
+                page_number=item.page_number,
+                row_index=item.row_index or idx,
+                employee_name=item.employee_name.strip(),
+                contact_number=normalize_digits(item.contact_number),
+                contact_masked=mask_contact(item.contact_number),
+                aadhaar_number=normalize_digits(item.aadhaar_number),
+                aadhaar_masked=mask_aadhaar(item.aadhaar_number),
+                center_name=item.center_name,
+                state=item.state,
+                city=item.city,
+                attendance_date=item.attendance_date,
+                in_time=item.in_time,
+                out_time=item.out_time,
+                role=item.role,
+                signature_present=item.signature_present,
+                ocr_confidence=conf,
+                confidence_level=conf_level,
+            )
+        )
+
+    matched_records = match_records_against_excel(
+        built_records,
+        excel_data,
+        target_date_column=req.target_date_column,
+    )
+
+    with store.lock:
+        job.records = matched_records
+        job.selected_date_column = req.target_date_column or (
+            matched_records[0].target_date_column if matched_records else None
+        )
+        for r in matched_records:
+            store.record_to_job[r.record_id] = job.job_id
+        _update_job(
+            job,
+            11,
+            "Ready for verification",
+            100,
+            f"Matched {len(matched_records)} JSON attendance records.",
+        )
+        job.status = "completed"
+        store.jobs[job_id] = job
+
     return job.to_status_response()

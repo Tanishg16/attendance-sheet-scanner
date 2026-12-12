@@ -2,13 +2,18 @@ from bisect import bisect_right
 import re
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
 from app.schemas.models import AttendanceRecord, ConfidenceLevel
 from app.services.excel_reader import parse_date_header
-from app.services.handwriting_service import recognize_handwritten_role, recognize_handwritten_time
+from app.services.handwriting_service import (
+    normalize_role_string,
+    normalize_time_string,
+    recognize_handwritten_role,
+    recognize_handwritten_time,
+)
 from app.services.paddle_ocr_service import ocr_full_region, ocr_single_cell
 from app.services.signature_service import detect_signature_presence
 from app.utils.security import mask_aadhaar, mask_contact, normalize_digits
@@ -177,6 +182,7 @@ def extract_rows_from_page(
     start_serial: int,
     crops_dir: Path,
     job_id: str,
+    progress_cb: Optional[Callable[[int, int], None]] = None,
 ) -> Tuple[Dict[str, Any], List[AttendanceRecord]]:
     """Extract header metadata and all valid employee attendance rows from one page."""
     h_ys, v_xs = detect_table_grid(img)
@@ -292,7 +298,10 @@ def extract_rows_from_page(
     records: List[AttendanceRecord] = []
     serial = start_serial
 
-    for r_i in range(header_idx + 1, len(h_ys) - 1):
+    total_rows = max(1, (len(h_ys) - 1) - (header_idx + 1))
+    for row_step, r_i in enumerate(range(header_idx + 1, len(h_ys) - 1), start=1):
+        if progress_cb is not None:
+            progress_cb(row_step, total_rows)
         y1, y2 = h_ys[r_i], h_ys[r_i + 1]
         row_h = y2 - y1
         # Footer row (Venue Manager Signature / Center Seal) is typically much taller (> 130px)
@@ -323,9 +332,25 @@ def extract_rows_from_page(
         if _is_header_or_banner_row(emp_name, mob_raw, aad_raw):
             continue
 
-        in_time, in_conf, in_ambig, in_note = recognize_handwritten_time(in_crop, default_period=in_period)
-        out_time, out_conf, out_ambig, out_note = recognize_handwritten_time(out_crop, default_period=out_period)
-        role, role_conf, role_ambig = recognize_handwritten_role(role_crop)
+        def _fast_time(col_i: int, crop: np.ndarray, period: str) -> Tuple[str, float, bool, str]:
+            g_txt, g_conf = grid_cells.get((r_i, col_i), ("", 0.0))
+            if g_txt and g_conf >= 0.85:
+                norm_t, is_amb, note = normalize_time_string(g_txt, default_period=period)
+                if not is_amb:
+                    return norm_t, round(g_conf, 3), False, note
+            return recognize_handwritten_time(crop, default_period=period)
+
+        def _fast_role(col_i: int, crop: np.ndarray) -> Tuple[str, float, bool]:
+            g_txt, g_conf = grid_cells.get((r_i, col_i), ("", 0.0))
+            if g_txt and g_conf >= 0.85:
+                norm_r, is_amb = normalize_role_string(g_txt)
+                if not is_amb:
+                    return norm_r, round(g_conf, 3), False
+            return recognize_handwritten_role(crop)
+
+        in_time, in_conf, in_ambig, in_note = _fast_time(3, in_crop, in_period)
+        out_time, out_conf, out_ambig, out_note = _fast_time(4, out_crop, out_period)
+        role, role_conf, role_ambig = _fast_role(5, role_crop)
         sig_present, sig_ratio = detect_signature_presence(sign_crop)
 
         notes: List[str] = []
