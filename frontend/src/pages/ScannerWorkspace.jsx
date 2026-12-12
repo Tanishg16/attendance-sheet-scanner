@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, Cpu, Database, Download, FileSpreadsheet, FolderOpen, Maximize2, Minimize2, PictureInPicture2, Play, RefreshCw, AlertCircle, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import {
+  checkLocalOcrAgent,
   deleteSavedMasterExcel,
   getOcrModels,
   listSavedMasterExcels,
+  matchJsonRecords,
+  scanPdfsWithLocalAgent,
   selectSavedMasterExcel,
   startProcessing,
   subscribeProcessingStatus,
@@ -83,6 +86,7 @@ export default function ScannerWorkspace({ dark = true, viewMode = 'split', onVi
   const [pipMinimized, setPipMinimized] = useState(false);
   const [pipLarge, setPipLarge] = useState(false);
   const [pipHidden, setPipHidden] = useState(false);
+  const [localAgentInfo, setLocalAgentInfo] = useState(null);
 
   useEffect(() => {
     if (excelData?.column_mapping) {
@@ -122,6 +126,9 @@ export default function ScannerWorkspace({ dark = true, viewMode = 'split', onVi
       .catch(() => {
         // keep default models list if offline
       });
+    checkLocalOcrAgent().then((info) => {
+      if (info?.status === 'ok') setLocalAgentInfo(info);
+    });
   }, []);
 
   useEffect(() => {
@@ -236,6 +243,55 @@ export default function ScannerWorkspace({ dark = true, viewMode = 'split', onVi
   const handleStartProcess = async () => {
     if (!pdfUploadData || !excelData) return;
     setPdfError('');
+
+    // Hybrid Mode: if Local OCR Agent (127.0.0.1:8765) is running and Paddle is selected,
+    // run heavy OCR on the user's PC and send only the extracted JSON to the central server.
+    if (selectedOcrModel === 'paddle' && localAgentInfo && pdfFiles.length > 0) {
+      try {
+        setJobId(null);
+        setJobResults(null);
+        setJobStatus({
+          job_id: 'local_scanning',
+          status: 'processing',
+          stage: 'Scanning locally on your PC',
+          stage_index: 5,
+          total_stages: 11,
+          progress_percent: 30,
+          message: `Scanning ${pdfFiles.length} PDF(s) via Local OCR Agent (${localAgentInfo.model})...`,
+          current_page: 1,
+          total_pages: Math.max(1, runningPageOffset),
+        });
+
+        const scanned = await scanPdfsWithLocalAgent(pdfFiles);
+        setJobStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                progress_percent: 85,
+                stage_index: 9,
+                message: `Matching ${scanned.records?.length || 0} extracted rows with central Excel...`,
+              }
+            : null,
+        );
+
+        const matchedRes = await matchJsonRecords({
+          excel_id: excelData.excel_id,
+          batch_id: pdfUploadData.batch_id || 'client_json',
+          target_date_column: targetDateCol || null,
+          attendance_mark_value: markValue,
+          extracted_headers: scanned.extracted_headers || [],
+          records: scanned.records || [],
+        });
+        setJobId(matchedRes.job_id);
+        setJobStatus(matchedRes);
+        return;
+      } catch (err) {
+        // If local agent stopped mid-way, fall back transparently to server OCR
+        setLocalAgentInfo(null);
+        setPdfError('');
+      }
+    }
+
     try {
       const res = await startProcessing({
         batch_id: pdfUploadData.batch_id,
@@ -248,7 +304,7 @@ export default function ScannerWorkspace({ dark = true, viewMode = 'split', onVi
       setJobStatus(res);
       setJobResults(null);
     } catch (err) {
-      setPdfError(err.response?.data?.detail || 'Could not start processing.');
+      setPdfError(formatApiError(err, 'Could not start processing.'));
     }
   };
 
@@ -844,9 +900,16 @@ export default function ScannerWorkspace({ dark = true, viewMode = 'split', onVi
           </div>
 
           <div className="mt-4 flex items-center justify-between border-t border-slate-800/60 pt-3">
-            <span className={`text-xs ${subText}`}>
-              {(ocrModels.find((m) => m.id === selectedOcrModel) || ocrModels[0]).description}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className={`text-xs ${subText}`}>
+                {(ocrModels.find((m) => m.id === selectedOcrModel) || ocrModels[0]).description}
+              </span>
+              {selectedOcrModel === 'paddle' && localAgentInfo && (
+                <span className="rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
+                  Local Agent: ON
+                </span>
+              )}
+            </div>
             <button
               type="button"
               disabled={!excelData || !pdfUploadData || isScanning}
