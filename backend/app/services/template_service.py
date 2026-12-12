@@ -299,6 +299,7 @@ def extract_rows_from_page(
     serial = start_serial
 
     total_rows = max(1, (len(h_ys) - 1) - (header_idx + 1))
+    consecutive_blank = 0
     for row_step, r_i in enumerate(range(header_idx + 1, len(h_ys) - 1), start=1):
         if progress_cb is not None:
             progress_cb(row_step, total_rows)
@@ -326,11 +327,19 @@ def extract_rows_from_page(
 
         # Skip blank / diagonal-strikethrough rows (must have at least 2 letters in name or 6 digits in mobile/aadhaar)
         if not re.search(r"[A-Za-z]{2,}", emp_name) and len(mob_digits) < 6 and len(aad_digits) < 6:
+            if records:
+                consecutive_blank += 1
+                if consecutive_blank >= 5:
+                    if progress_cb is not None:
+                        progress_cb(total_rows, total_rows)
+                    break
             continue
 
         # Skip table header or section banner rows (e.g. "DETAILS OF THE STAFF", "NAME | MOBILE NUMBER | ...")
         if _is_header_or_banner_row(emp_name, mob_raw, aad_raw):
             continue
+
+        consecutive_blank = 0
 
         def _fast_time(col_i: int, crop: np.ndarray, period: str) -> Tuple[str, float, bool, str]:
             g_txt, g_conf = grid_cells.get((r_i, col_i), ("", 0.0))

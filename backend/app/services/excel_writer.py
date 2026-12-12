@@ -115,12 +115,15 @@ def restore_formula_cached_values(
                             continue
                         f_el = c.find(f"{{{_XL_NS}}}f")
                         v_el = c.find(f"{{{_XL_NS}}}v")
-                        if f_el is not None and v_el is None:
+                        if f_el is not None and (v_el is None or not (v_el.text or "").strip()):
                             val_text, orig_t = sheet_map[coord]
                             if orig_t:
                                 c.set("t", orig_t)
-                            new_v = ET.SubElement(c, f"{{{_XL_NS}}}v")
-                            new_v.text = val_text
+                            elif "t" in c.attrib:
+                                del c.attrib["t"]
+                            if v_el is None:
+                                v_el = ET.SubElement(c, f"{{{_XL_NS}}}v")
+                            v_el.text = val_text
                             modified = True
                     if modified:
                         data = ET.tostring(root, encoding="utf-8", xml_declaration=True)
