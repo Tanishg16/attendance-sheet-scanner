@@ -357,7 +357,14 @@ class JsonRecordInput(BaseModel):
     out_time: str = ""
     role: str = ""
     signature_present: bool = False
+    signature_ink_ratio: float = 0.0
     ocr_confidence: float = 0.9
+    in_time_confidence: float = 0.9
+    out_time_confidence: float = 0.9
+    role_confidence: float = 0.9
+    confidence_level: Optional[str] = None
+    notes: List[str] = Field(default_factory=list)
+    row_bbox: Optional[List[float]] = None
 
 
 class MatchJsonRequest(BaseModel):
@@ -366,6 +373,7 @@ class MatchJsonRequest(BaseModel):
     target_date_column: Optional[str] = None
     attendance_mark_value: str = "P"
     overwrite_existing: bool = False
+    extracted_headers: List[Dict[str, Any]] = Field(default_factory=list)
     records: List[JsonRecordInput] = Field(default_factory=list)
 
 
@@ -376,7 +384,10 @@ def match_pre_scanned_json(req: MatchJsonRequest):
     if not excel_entry:
         raise HTTPException(status_code=404, detail="Uploaded Master Excel not found.")
 
-    excel_data = excel_entry.get("data") or read_master_excel(excel_entry["path"])
+    excel_data = excel_entry.get("data") or read_master_excel(
+        excel_entry["path"],
+        custom_mapping=excel_entry.get("custom_mapping"),
+    )
     excel_entry["data"] = excel_data
 
     job_id = f"job_{uuid.uuid4().hex[:10]}"
@@ -389,11 +400,14 @@ def match_pre_scanned_json(req: MatchJsonRequest):
     for idx, item in enumerate(req.records, start=1):
         rec_id = f"rec_{uuid.uuid4().hex[:10]}"
         conf = float(item.ocr_confidence or 0.9)
-        conf_level = (
-            ConfidenceLevel.HIGH
-            if conf >= 0.86
-            else (ConfidenceLevel.MEDIUM if conf >= 0.72 else ConfidenceLevel.LOW)
-        )
+        if item.confidence_level in ("high", "medium", "low"):
+            conf_level = ConfidenceLevel(item.confidence_level)
+        else:
+            conf_level = (
+                ConfidenceLevel.HIGH
+                if conf >= 0.86
+                else (ConfidenceLevel.MEDIUM if conf >= 0.72 else ConfidenceLevel.LOW)
+            )
         built_records.append(
             AttendanceRecord(
                 record_id=rec_id,
@@ -414,8 +428,14 @@ def match_pre_scanned_json(req: MatchJsonRequest):
                 out_time=item.out_time,
                 role=item.role,
                 signature_present=item.signature_present,
+                signature_ink_ratio=item.signature_ink_ratio,
                 ocr_confidence=conf,
+                in_time_confidence=item.in_time_confidence,
+                out_time_confidence=item.out_time_confidence,
+                role_confidence=item.role_confidence,
                 confidence_level=conf_level,
+                notes=list(item.notes),
+                row_bbox=item.row_bbox,
             )
         )
 
@@ -426,6 +446,7 @@ def match_pre_scanned_json(req: MatchJsonRequest):
     )
 
     with store.lock:
+        job.extracted_headers = req.extracted_headers
         job.records = matched_records
         job.selected_date_column = req.target_date_column or (
             matched_records[0].target_date_column if matched_records else None
@@ -437,9 +458,16 @@ def match_pre_scanned_json(req: MatchJsonRequest):
             11,
             "Ready for verification",
             100,
-            f"Matched {len(matched_records)} JSON attendance records.",
+            f"Matched {len(matched_records)} local-OCR attendance records.",
         )
         job.status = "completed"
         store.jobs[job_id] = job
 
+    matched_cnt = sum(1 for r in matched_records if r.matching_status.value == "matched")
+    log_activity(
+        "success",
+        "local-agent",
+        f"Matched {len(matched_records)} local-OCR record(s) ({matched_cnt} matched)",
+        job_id=job_id,
+    )
     return job.to_status_response()
