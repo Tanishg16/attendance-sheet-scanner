@@ -40,6 +40,22 @@ const DEFAULT_OCR_MODELS = [
   },
 ];
 
+function colLetterToNumber(val) {
+  if (typeof val === 'number' && Number.isInteger(val) && val >= 1) return val;
+  if (typeof val === 'string') {
+    const trimmed = val.trim().toUpperCase();
+    if (/^\d+$/.test(trimmed)) return Number(trimmed);
+    if (/^[A-Z]+$/.test(trimmed)) {
+      let num = 0;
+      for (let i = 0; i < trimmed.length; i += 1) {
+        num = num * 26 + (trimmed.charCodeAt(i) - 64);
+      }
+      return num;
+    }
+  }
+  return undefined;
+}
+
 function formatApiError(err, fallback) {
   const detail = err?.response?.data?.detail;
   if (!detail) return fallback;
@@ -70,8 +86,17 @@ export default function ScannerWorkspace({ dark = true, viewMode = 'split', onVi
 
   useEffect(() => {
     if (excelData?.column_mapping) {
-      setColDraft(excelData.column_mapping);
-      if (!excelData.column_mapping.employee_name || excelData.employee_count === 0) {
+      const normalized = {};
+      for (const [k, v] of Object.entries(excelData.column_mapping)) {
+        const num = colLetterToNumber(v);
+        if (num) normalized[k] = num;
+      }
+      setColDraft(normalized);
+      if (
+        !excelData.column_mapping.employee_name ||
+        !excelData.column_mapping.contact_number ||
+        excelData.employee_count === 0
+      ) {
         setShowColMapper(true);
       }
     }
@@ -411,6 +436,37 @@ export default function ScannerWorkspace({ dark = true, viewMode = 'split', onVi
                     </label>
                   </div>
                 </div>
+
+                {(() => {
+                  const cm = excelData.column_mapping || {};
+                  const missingLabels = [
+                    !cm.employee_name && 'Staff Name',
+                    !cm.contact_number && 'Contact / Mobile',
+                    !cm.aadhaar_number && 'Aadhaar Number',
+                    !cm.center_name && 'Center Name',
+                  ].filter(Boolean);
+                  if (missingLabels.length === 0 && excelData.employee_count > 0) return null;
+                  return (
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-[11px] text-amber-200">
+                      <span>
+                        <strong className="font-semibold">Column Mapping Needed:</strong>{' '}
+                        {excelData.employee_count === 0
+                          ? 'No staff rows detected automatically.'
+                          : `Could not auto-detect ${missingLabels.join(', ')}.`}{' '}
+                        Please select the correct columns and click <strong>Apply Mapping</strong>.
+                      </span>
+                      {!showColMapper && (
+                        <button
+                          type="button"
+                          onClick={() => setShowColMapper(true)}
+                          className="rounded bg-amber-500 px-2 py-0.5 text-[10px] font-semibold text-slate-950 hover:bg-amber-400"
+                        >
+                          Map Columns Now
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {showColMapper && Array.isArray(excelData.preview_headers) && excelData.preview_headers.length > 0 && (
                   <div

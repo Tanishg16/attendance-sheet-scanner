@@ -309,7 +309,7 @@ def extract_rows_from_page(
         if row_h > 130 or row_h < 35:
             continue
 
-        pad = 4
+        pad = min(6, max(4, row_h // 10))
         name_crop = img[y1 + pad:y2 - pad, v_xs[0] + pad:v_xs[1] - pad]
         mob_crop = img[y1 + pad:y2 - pad, v_xs[1] + pad:v_xs[2] - pad]
         aad_crop = img[y1 + pad:y2 - pad, v_xs[2] + pad:v_xs[3] - pad]
@@ -325,8 +325,10 @@ def extract_rows_from_page(
         mob_digits = normalize_digits(mob_raw)
         aad_digits = normalize_digits(aad_raw)
 
-        # Skip blank / diagonal-strikethrough rows (must have at least 2 letters in name or 6 digits in mobile/aadhaar)
-        if not re.search(r"[A-Za-z]{2,}", emp_name) and len(mob_digits) < 6 and len(aad_digits) < 6:
+        # Skip blank / diagonal-strikethrough / border-noise rows
+        alpha_only = re.sub(r"[^A-Za-z]", "", emp_name.upper())
+        has_real_name = len(alpha_only) >= 3 and len(set(alpha_only)) >= 2
+        if not has_real_name and len(mob_digits) < 6 and len(aad_digits) < 6:
             if records:
                 consecutive_blank += 1
                 if consecutive_blank >= 5:
