@@ -12,8 +12,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  apiUrl,
   approveRecords,
   commitOcrJsonToExcel,
+  downloadFromApi,
   generateUpdatedExcel,
   getExcelEmployees,
   getJobResults,
@@ -406,8 +408,14 @@ export default function Verification({
               {exportResult.written_count} attendance cell(s) written, {exportResult.skipped_existing} existing skipped.
             </div>
             <a
-              href={exportResult.download_url}
+              href={apiUrl(exportResult.download_url)}
               download={exportResult.filename}
+              onClick={(e) => {
+                e.preventDefault();
+                downloadFromApi(exportResult.download_url, exportResult.filename).catch((err) =>
+                  setErrorMsg(err?.message || 'Download failed.'),
+                );
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500"
             >
               <Download className="h-4 w-4" />
@@ -669,7 +677,7 @@ export default function Verification({
               </button>
             </div>
             <div className="mt-4 overflow-auto rounded border border-slate-700 bg-slate-950 p-2">
-              <img src={cropModal.row_crop_url} alt="PDF Row Crop" className="mx-auto max-w-full" />
+              <img src={apiUrl(cropModal.row_crop_url)} alt="PDF Row Crop" className="mx-auto max-w-full" />
             </div>
           </div>
         </div>

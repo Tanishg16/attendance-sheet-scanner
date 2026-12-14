@@ -1,9 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, ChevronDown, Cpu, Database, Download, FileSpreadsheet, FolderOpen, Maximize2, Minimize2, PictureInPicture2, Play, RefreshCw, AlertCircle, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import {
+  apiUrl,
   checkLocalOcrAgent,
   deleteSavedMasterExcel,
+  downloadFromApi,
   getOcrModels,
+  isDesktopApp,
   listSavedMasterExcels,
   matchJsonRecords,
   scanPdfsWithLocalAgent,
@@ -126,9 +129,11 @@ export default function ScannerWorkspace({ dark = true, viewMode = 'split', onVi
       .catch(() => {
         // keep default models list if offline
       });
-    checkLocalOcrAgent().then((info) => {
-      if (info?.status === 'ok') setLocalAgentInfo(info);
-    });
+    if (!isDesktopApp()) {
+      checkLocalOcrAgent().then((info) => {
+        if (info?.status === 'ok') setLocalAgentInfo(info);
+      });
+    }
   }, []);
 
   useEffect(() => {
@@ -246,7 +251,7 @@ export default function ScannerWorkspace({ dark = true, viewMode = 'split', onVi
 
     // Hybrid Mode: if Local OCR Agent (127.0.0.1:8765) is running and Paddle is selected,
     // run heavy OCR on the user's PC and send only the extracted JSON to the central server.
-    if (selectedOcrModel === 'paddle' && localAgentInfo && pdfFiles.length > 0) {
+    if (!isDesktopApp() && selectedOcrModel === 'paddle' && localAgentInfo && pdfFiles.length > 0) {
       try {
         setJobId(null);
         setJobResults(null);
@@ -461,8 +466,15 @@ export default function ScannerWorkspace({ dark = true, viewMode = 'split', onVi
                       Updated Only
                     </label>
                     <a
-                      href={latestExport?.download_url || `/api/master-excel/${excelData.excel_id}/download`}
+                      href={apiUrl(latestExport?.download_url || `/api/master-excel/${excelData.excel_id}/download`)}
                       download={latestExport?.filename || excelData.filename}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        downloadFromApi(
+                          latestExport?.download_url || `/api/master-excel/${excelData.excel_id}/download`,
+                          latestExport?.filename || excelData.filename,
+                        ).catch((err) => setExcelError(err?.message || 'Download failed.'));
+                      }}
                       className="inline-flex items-center gap-1 rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-500"
                     >
                       <Download className="h-3 w-3" />

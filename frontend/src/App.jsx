@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   Columns2,
   FileSpreadsheet,
+  Loader2,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
@@ -13,12 +14,62 @@ import {
 import ScannerWorkspace from './pages/ScannerWorkspace';
 import MobileScanner from './pages/MobileScanner';
 import LogsPanel from './components/LogsPanel';
+import { initDesktopApi, isDesktopApp } from './services/api';
 
 export default function App() {
+  const desktopMode = isDesktopApp();
   const [dark, setDark] = useState(true);
   const [copied, setCopied] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [viewMode, setViewMode] = useState('split'); // 'split' | 'excel' | 'scanner'
+  const [backendReady, setBackendReady] = useState(!desktopMode);
+  const [backendError, setBackendError] = useState('');
+
+  useEffect(() => {
+    if (!desktopMode) return;
+    let active = true;
+    initDesktopApi()
+      .then(() => {
+        if (active) setBackendReady(true);
+      })
+      .catch((err) => {
+        if (active) setBackendError(err?.message || String(err));
+      });
+    return () => {
+      active = false;
+    };
+  }, [desktopMode]);
+
+  if (!backendReady) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#0b1220] px-6 text-slate-100">
+        {backendError ? (
+          <div className="max-w-md rounded-xl border border-rose-500/40 bg-rose-500/10 p-5 text-center">
+            <h2 className="text-sm font-semibold text-rose-300">Local OCR Backend Failed to Start</h2>
+            <p className="mt-2 text-xs text-slate-300">{backendError}</p>
+            <button
+              type="button"
+              onClick={() => {
+                setBackendError('');
+                initDesktopApi()
+                  .then(() => setBackendReady(true))
+                  .catch((err) => setBackendError(err?.message || String(err)));
+              }}
+              className="mt-4 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col items-center gap-3 text-center">
+            <Loader2 className="h-8 w-8 animate-spin text-cyan-400" />
+            <div className="text-sm font-semibold">Starting Local PaddleOCR Engine...</div>
+            <p className="text-xs text-slate-400">Everything runs offline on your computer.</p>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   // Isolated public mobile scanner route (/scan)
   if (window.location.pathname.startsWith('/scan')) {
@@ -112,19 +163,21 @@ export default function App() {
 
         {/* Bottom Actions: Mobile Scan Link & Theme */}
         <div className="space-y-1.5 border-t p-2.5 border-slate-800/60">
-          <button
-            type="button"
-            onClick={copyScanLink}
-            title={shareUrl}
-            className={`flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
-              dark
-                ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25'
-                : 'border-cyan-600/30 bg-cyan-50 text-cyan-700 hover:bg-cyan-100'
-            } ${sidebarOpen ? '' : 'justify-center px-0'}`}
-          >
-            <QrCode className="h-4 w-4 shrink-0" />
-            {sidebarOpen && <span className="truncate">{copied ? 'Copied /scan Link!' : 'Mobile Scan (/scan)'}</span>}
-          </button>
+          {!desktopMode && (
+            <button
+              type="button"
+              onClick={copyScanLink}
+              title={shareUrl}
+              className={`flex w-full items-center gap-2.5 rounded-lg border px-2.5 py-2 text-xs font-medium transition ${
+                dark
+                  ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300 hover:bg-cyan-500/25'
+                  : 'border-cyan-600/30 bg-cyan-50 text-cyan-700 hover:bg-cyan-100'
+              } ${sidebarOpen ? '' : 'justify-center px-0'}`}
+            >
+              <QrCode className="h-4 w-4 shrink-0" />
+              {sidebarOpen && <span className="truncate">{copied ? 'Copied /scan Link!' : 'Mobile Scan (/scan)'}</span>}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setDark((d) => !d)}

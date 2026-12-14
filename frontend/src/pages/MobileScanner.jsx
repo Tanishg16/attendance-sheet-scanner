@@ -15,8 +15,10 @@ import {
 } from 'lucide-react';
 import CornerEditor from '../components/CornerEditor';
 import {
+  apiUrl,
   createScanSession,
   detectDocumentCorners,
+  downloadFromApi,
   generateScannedPdf,
   processScannedPage,
 } from '../services/api';
@@ -354,7 +356,7 @@ export default function MobileScanner() {
         {step === 'crop' && rawInfo && (
           <div className="space-y-4">
             <CornerEditor
-              imageUrl={rawInfo.raw_url}
+              imageUrl={apiUrl(rawInfo.raw_url)}
               corners={corners}
               onChange={setCorners}
               confident={rawInfo.confident}
@@ -385,7 +387,7 @@ export default function MobileScanner() {
           <div className="space-y-4">
             <div className="relative overflow-hidden rounded-xl border border-slate-700 bg-black p-2">
               <img
-                src={showOriginal ? rawInfo.raw_url : `${processedInfo.processed_url}?t=${processedInfo.page_id}`}
+                src={apiUrl(showOriginal ? rawInfo.raw_url : `${processedInfo.processed_url}?t=${processedInfo.page_id}`)}
                 alt="Enhanced document"
                 className="mx-auto max-h-[52vh] w-auto rounded"
               />
@@ -514,7 +516,7 @@ export default function MobileScanner() {
                 {pages.map((p, idx) => (
                   <div key={p.page_id} className="overflow-hidden rounded-xl border border-slate-800 bg-slate-900 p-2">
                     <img
-                      src={p.processed_url}
+                      src={apiUrl(p.processed_url)}
                       alt={`Page ${idx + 1}`}
                       className="h-40 w-full rounded object-contain bg-black"
                     />
@@ -573,8 +575,12 @@ export default function MobileScanner() {
 
                 {pdfResult && (
                   <a
-                    href={pdfResult.download_url}
+                    href={apiUrl(pdfResult.download_url)}
                     download={pdfResult.filename}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      downloadFromApi(pdfResult.download_url, pdfResult.filename).catch(() => {});
+                    }}
                     className="flex w-full items-center justify-center gap-2 rounded-xl border border-cyan-400/50 bg-cyan-500/20 py-3 text-xs font-bold text-cyan-200"
                   >
                     <Download className="h-4 w-4" />

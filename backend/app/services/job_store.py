@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from threading import Lock
 from typing import Any, Dict, List, Optional
@@ -7,7 +8,8 @@ from app.services.excel_reader import ExcelWorkbookData
 from app.utils.security import cleanup_old_files
 
 BASE_DIR = Path(__file__).resolve().parents[2]
-STORAGE_DIR = BASE_DIR / "storage"
+_DATA_DIR_ENV = os.getenv("ATTENDANCE_DATA_DIR", "").strip()
+STORAGE_DIR = (Path(_DATA_DIR_ENV) / "storage") if _DATA_DIR_ENV else (BASE_DIR / "storage")
 TEMP_DIR = STORAGE_DIR / "temporary"
 PROCESSED_DIR = STORAGE_DIR / "processed"
 EXPORTS_DIR = STORAGE_DIR / "exports"
