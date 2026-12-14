@@ -1,5 +1,48 @@
 import axios from 'axios';
 
+let apiOrigin = '';
+
+export function isDesktopApp() {
+  return Boolean(
+    typeof window !== 'undefined' &&
+      (window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke),
+  );
+}
+
+export function apiUrl(path) {
+  if (!path) return path;
+  if (/^https?:\/\//i.test(path) || path.startsWith('blob:') || path.startsWith('data:')) {
+    return path;
+  }
+  const normalized = path.startsWith('/') ? path : `/${path}`;
+  return `${apiOrigin}${normalized}`;
+}
+
+export async function initDesktopApi() {
+  if (!isDesktopApp()) return '';
+  const invoke = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
+  const backendUrl = await invoke('wait_for_backend');
+  apiOrigin = String(backendUrl || '').replace(/\/+$/, '');
+  api.defaults.baseURL = `${apiOrigin}/api`;
+  return apiOrigin;
+}
+
+export async function downloadFromApi(path, filename) {
+  const resp = await fetch(apiUrl(path));
+  if (!resp.ok) {
+    throw new Error(`Download failed (${resp.status})`);
+  }
+  const blob = await resp.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objUrl;
+  link.download = filename || 'download';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+}
+
 const api = axios.create({
   baseURL: '/api',
   timeout: 120000,
@@ -147,7 +190,7 @@ export function subscribeProcessingStatus(jobId, { onUpdate, onError, onExpired 
   };
 
   if (typeof EventSource !== 'undefined') {
-    source = new EventSource(`/api/attendance/process/stream/${jobId}`);
+    source = new EventSource(apiUrl(`/api/attendance/process/stream/${jobId}`));
     source.onmessage = (event) => {
       if (!active) return;
       receivedSseEvent = true;

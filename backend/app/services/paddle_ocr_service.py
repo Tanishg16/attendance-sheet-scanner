@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 from threading import Lock
 from typing import List, Tuple
@@ -8,7 +9,8 @@ from rapidocr_onnxruntime import RapidOCR
 
 _ocr_instance = None
 _ocr_lock = Lock()
-_DEFAULT_EN_REC_MODEL = Path(__file__).resolve().parents[2] / "models" / "en_PP-OCRv3_rec_infer.onnx"
+_BUNDLE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+_DEFAULT_EN_REC_MODEL = _BUNDLE_ROOT / "models" / "en_PP-OCRv3_rec_infer.onnx"
 
 
 def is_english_rec_model_active() -> bool:

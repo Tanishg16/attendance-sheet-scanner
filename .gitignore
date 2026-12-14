@@ -15,3 +15,7 @@ frontend/dist/
 backend/dist/
 backend/build/
 *.spec
+src-tauri/target/
+src-tauri/gen/
+src-tauri/resources/backend/*
+!src-tauri/resources/backend/.gitkeep
