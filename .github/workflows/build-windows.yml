@@ -45,6 +45,38 @@ jobs:
           pip install -r backend/requirements.txt pyinstaller
           python backend/build_sidecar.py
 
+      - name: Smoke-test bundled Windows sidecar executable
+        shell: pwsh
+        run: |
+          $dataDir = Join-Path $env:RUNNER_TEMP "sidecar-smoke-data"
+          New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+          $env:ATTENDANCE_DATA_DIR = $dataDir
+          $exe = "src-tauri/resources/backend/attendance-backend.exe"
+          $proc = Start-Process -FilePath $exe -ArgumentList "--host 127.0.0.1 --port 18999" -PassThru -NoNewWindow
+          try {
+            $ok = $false
+            for ($i = 0; $i -lt 120; $i++) {
+              if ($proc.HasExited) { throw "Sidecar exited early with code $($proc.ExitCode)" }
+              try {
+                $resp = Invoke-RestMethod -Uri "http://127.0.0.1:18999/api/health" -TimeoutSec 2
+                if ($resp.status -eq "ok") { $ok = $true; break }
+              } catch {}
+              Start-Sleep -Milliseconds 500
+            }
+            if (-not $ok) {
+              $logFile = Join-Path $dataDir "logs\backend.log"
+              if (Test-Path $logFile) { Get-Content $logFile }
+              throw "Timed out waiting for sidecar /api/health"
+            }
+            Write-Host "Sidecar /api/health smoke test passed!"
+          } finally {
+            if (-not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
+          }
+
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --target x86_64-pc-windows-msvc
+
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci

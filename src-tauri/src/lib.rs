@@ -97,17 +97,30 @@ fn check_backend_health(port: u16) -> bool {
     let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(250)) else {
         return false;
     };
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(400)));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(400)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
     let req = b"GET /api/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
     if stream.write_all(req).is_err() {
         return false;
     }
+    let mut resp = Vec::with_capacity(1024);
     let mut buf = [0_u8; 1024];
-    let Ok(n) = stream.read(&mut buf) else {
-        return false;
-    };
-    is_http_200_health(&String::from_utf8_lossy(&buf[..n]))
+    loop {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                resp.extend_from_slice(&buf[..n]);
+                if is_http_200_health(&String::from_utf8_lossy(&resp)) {
+                    return true;
+                }
+                if resp.len() >= 8192 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    is_http_200_health(&String::from_utf8_lossy(&resp))
 }
 
 fn read_log_tail(path: Option<&PathBuf>) -> String {
@@ -324,7 +337,7 @@ async fn wait_for_backend(state: tauri::State<'_, BackendState>) -> Result<Strin
             (guard.port, guard.url.clone())
         };
 
-        for _ in 0..200 {
+        for _ in 0..600 {
             if check_backend_health(port) {
                 if let Ok(mut guard) = shared.lock() {
                     guard.ready = true;
@@ -404,7 +417,11 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::is_http_200_health;
+    use super::{check_backend_health, is_http_200_health};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+    use std::time::Duration;
 
     #[test]
     fn health_response_check_accepts_ok_and_rejects_errors() {
@@ -413,5 +430,24 @@ mod tests {
         ));
         assert!(!is_http_200_health("HTTP/1.1 500 Internal Server Error\r\n\r\n"));
         assert!(!is_http_200_health(""));
+    }
+
+    #[test]
+    fn check_backend_health_handles_split_header_and_body_packets() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            if let Ok((mut conn, _)) = listener.accept() {
+                let mut req_buf = [0_u8; 256];
+                let _ = conn.read(&mut req_buf);
+                let _ = conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 15\r\n\r\n");
+                let _ = conn.flush();
+                thread::sleep(Duration::from_millis(20));
+                let _ = conn.write_all(b"{\"status\":\"ok\"}");
+                let _ = conn.flush();
+            }
+        });
+        assert!(check_backend_health(port));
+        handle.join().unwrap();
     }
 }
