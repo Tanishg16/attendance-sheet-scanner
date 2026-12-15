@@ -10,6 +10,8 @@ import multiprocessing
 import os
 import sys
 import threading
+import traceback
+import warnings
 from pathlib import Path
 
 
@@ -31,12 +33,14 @@ def _configure_frozen_stdio() -> None:
 def main() -> None:
     multiprocessing.freeze_support()
     _configure_frozen_stdio()
+    warnings.filterwarnings("ignore", message=".*fitz.*", category=FutureWarning)
 
     parser = argparse.ArgumentParser(description="Eduquity Attendance Desktop Backend")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=18765)
     args = parser.parse_args()
 
+    print("sidecar: importing FastAPI app...", flush=True)
     # Load app only after stdio + ATTENDANCE_DATA_DIR env are ready
     import uvicorn
     from app.main import app
@@ -45,19 +49,28 @@ def main() -> None:
     def _warm_ocr_background() -> None:
         try:
             get_ocr_engine()
+            print("sidecar: RapidOCR warmup complete", flush=True)
         except Exception as exc:  # pragma: no cover - logged for diagnostics
             logging.getLogger("desktop_sidecar").warning("OCR warmup failed: %s", exc)
 
-    threading.Thread(target=_warm_ocr_background, daemon=True).start()
+    # Start OCR warmup slightly after uvicorn binds so /api/health replies immediately
+    timer = threading.Timer(0.5, _warm_ocr_background)
+    timer.daemon = True
+    timer.start()
 
-    # Use plain logging config so --noconsole Windows binaries never touch isatty()
-    uvicorn.run(
-        app,
-        host=args.host,
-        port=args.port,
-        log_level="warning",
-        log_config=None,
-    )
+    print(f"sidecar: starting uvicorn on {args.host}:{args.port}", flush=True)
+    try:
+        # Use plain logging config so --noconsole Windows binaries never touch isatty()
+        uvicorn.run(
+            app,
+            host=args.host,
+            port=args.port,
+            log_level="warning",
+            log_config=None,
+        )
+    except Exception:
+        traceback.print_exc()
+        raise
 
 
 if __name__ == "__main__":
